@@ -182,19 +182,21 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
         }
     }
-    private val outputRouteUpdateRunnable = Runnable {
+    private val outputRouteUpdateRunnable: Runnable = Runnable {
         val usbChanged = usbRouteChangedPending
         usbRouteChangedPending = false
         handleOutputRouteChanged(usbChanged)
     }
-    private val pendingSpeakerPauseStopRetry = Runnable {
-        if (isServiceDisposing || !isPausedForBuiltinSpeaker) return@Runnable
-        if (stopRecording()) {
-            isProcessorDisposing = false
-            Timber.i("Built-in speaker pause: delayed capture thread stop completed")
-        } else {
-            Timber.w("Built-in speaker pause: capture thread still stopping; retrying")
-            mainHandler.postDelayed(pendingSpeakerPauseStopRetry, SPEAKER_PAUSE_STOP_RETRY_MS)
+    private val pendingSpeakerPauseStopRetry: Runnable = object : Runnable {
+        override fun run() {
+            if (isServiceDisposing || !isPausedForBuiltinSpeaker) return
+            if (stopRecording()) {
+                isProcessorDisposing = false
+                Timber.i("Built-in speaker pause: delayed capture thread stop completed")
+            } else {
+                Timber.w("Built-in speaker pause: capture thread still stopping; retrying")
+                mainHandler.postDelayed(this, SPEAKER_PAUSE_STOP_RETRY_MS)
+            }
         }
     }
     private val audioDeviceCallback = object : AudioDeviceCallback() {
