@@ -122,8 +122,16 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         }
     }
 
+    override fun setPaused(paused: Boolean) {
+        if (paused) {
+            releasePool("paused")
+            knownConfigBySid.clear()
+        }
+        super.setPaused(paused)
+    }
+
     override fun onRefsPolled(rows: List<AudioFlingerServiceDumpUtils.Dataset>, now: Long) {
-        if (isDisposing) return
+        if (isDisposing || isPaused) return
         poolSids.retainAll { sessionList.containsKey(it) }
 
         val foreignSorted = rows.filter { it.pid != Process.myPid() && it.sid > 0 }
@@ -255,7 +263,7 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
 
     // entries: (sid, uid, usage) — снимок активных плееров из AudioPlaybackCallback
     fun syncFromPlaybackConfigs(entries: List<Triple<Int, Int, Int>>) {
-        if (isDisposing) return
+        if (isDisposing || isPaused) return
 
         val currentSids = hashSetOf<Int>()
         for ((sid, uid, usage) in entries) {
@@ -280,7 +288,7 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
     }
 
     private fun tryAttachFromPlaybackConfig(sid: Int, uid: Int, usage: Int): Boolean {
-        if (isDisposing || sid <= 0 || uid <= 0 || uid == myUid()) {
+        if (isDisposing || isPaused || sid <= 0 || uid <= 0 || uid == myUid()) {
             Timber.d("[SPL] fast-path skip sid=$sid uid=$uid: disposing/basic guard")
             return false
         }
@@ -331,11 +339,13 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
 
     init {
         factory.sessionLossListener = { sid, packageName ->
-            sendFxCloseBroadcast(packageName, sid)
-            // Эффект мёртв: убираем запись сразу, чтобы fast-path пересоздал
-            // эффект, не дожидаясь dumpsys
-            removeSession(sid)
-            sessionLossListener?.onSessionLost(sid)
+            if (!isDisposing && !isPaused) {
+                sendFxCloseBroadcast(packageName, sid)
+                // Эффект мёртв: убираем запись сразу, чтобы fast-path пересоздал
+                // эффект, не дожидаясь dumpsys
+                removeSession(sid)
+                sessionLossListener?.onSessionLost(sid)
+            }
         }
     }
 

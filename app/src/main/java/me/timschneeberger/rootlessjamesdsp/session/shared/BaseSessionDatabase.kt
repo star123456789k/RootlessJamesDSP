@@ -14,6 +14,8 @@ abstract class BaseSessionDatabase(protected val context: Context) {
 
     val sessionList = hashMapOf<Int, IEffectSession>()
     protected var isDisposing = false
+    @Volatile
+    protected var isPaused = false
     private val changeCallbacks = mutableListOf<OnSessionChangeListener>()
     private var excludedUids = arrayOf<Int>()
     private var allowedUids: Array<Int>? = null
@@ -85,6 +87,16 @@ abstract class BaseSessionDatabase(protected val context: Context) {
         clearSessions()
     }
 
+    open fun setPaused(paused: Boolean) {
+        isPaused = paused
+        if (paused) {
+            clearSessions()
+            preAttachedSids.clear()
+            fastAttachedAt.clear()
+            changeCallbacks.forEach { it.onSessionChanged(sessionList) }
+        }
+    }
+
     fun clearSessions(){
         sessionList.forEach { (_, session) -> onSessionRemoved(session) }
         sessionList.clear()
@@ -97,8 +109,8 @@ abstract class BaseSessionDatabase(protected val context: Context) {
 
     fun update(dump: ISessionInfoDump)
     {
-        if(isDisposing) {
-            Timber.d("update: SessionDatabase is disposing; ignoring dump")
+        if(isDisposing || isPaused) {
+            Timber.d("update: SessionDatabase is disposing or paused; ignoring dump")
             return
         }
 
@@ -194,7 +206,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
      * по простою
      */
     fun preAttachDeadSessions(rows: List<AudioFlingerServiceDumpUtils.Dataset>) {
-        if (isDisposing || !preAttachOnSessionDeath) return
+        if (isDisposing || isPaused || !preAttachOnSessionDeath) return
         val now = SystemClock.elapsedRealtime()
 
         // Упреждающее покрытие новых sid: refs audioflinger показывают трек с
@@ -315,6 +327,9 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     }
 
     fun addSession(sid: Int, uid: Int, packageName: String, replace: Boolean = false){
+        if (isDisposing || isPaused) {
+            return
+        }
         if(!shouldAddSession(sid, uid, packageName)) {
             return
         }

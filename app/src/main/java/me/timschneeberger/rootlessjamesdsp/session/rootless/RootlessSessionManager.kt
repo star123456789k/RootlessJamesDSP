@@ -22,6 +22,17 @@ class RootlessSessionManager(context: Context) : BaseSessionManager(context)
         sessionPolicyDatabase.destroy()
     }
 
+    fun setPaused(paused: Boolean) {
+        if (isPaused == paused) return
+        isPaused = paused
+        if (paused) {
+            onCaptureSilenceChanged(false)
+            sessionDatabase.setPaused(true)
+        } else {
+            sessionDatabase.setPaused(false)
+        }
+    }
+
     override fun handleSessionDump(sessionDump: ISessionInfoDump?) {
         if(sessionDump is ISessionPolicyInfoDump) {
             sessionPolicyDatabase.update(sessionDump)

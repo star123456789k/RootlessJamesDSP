@@ -20,7 +20,7 @@ data class LatencyTuning(
     /** Request AudioTrack.PERFORMANCE_MODE_LOW_LATENCY for the output track. */
     val lowLatencyTrack: Boolean = false,
     /** Run the recorder thread at THREAD_PRIORITY_URGENT_AUDIO. */
-    val urgentPriority: Boolean = false,
+    val urgentPriority: Boolean = true,
     /** Drop a block when the output track holds more than this many frames; 0 = off. */
     val maxQueueFrames: Int = 0,
     /** Use the stored values instead of the app setting (debug builds only). */
@@ -60,9 +60,10 @@ data class LatencyTuning(
 
         val LOW_LATENCY = LatencyTuning(
             readFrames = 960,
-            trackBufferFrames = 3840,
-            lowLatencyTrack = true,
-            maxQueueFrames = 2880,
+            trackBufferFrames = 0,
+            lowLatencyTrack = false,
+            urgentPriority = true,
+            maxQueueFrames = 0,
         )
 
         fun load(context: Context, lowLatencyMode: Boolean): LatencyTuning {
