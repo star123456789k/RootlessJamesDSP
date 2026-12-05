@@ -61,7 +61,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
     // Pause flag (e.g. while capture is suspended on built-in speaker)
     @Volatile
-    protected var isPaused = false
+    protected var sessionPaused = false
 
     // Polling job
     private val pollingMutex = Mutex()
@@ -82,14 +82,14 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     private val refsCheckInFlight = AtomicBoolean(false)
 
     private fun refsDeathCheckOnce() {
-        if (isPaused) return
+        if (sessionPaused) return
         if (!refsCheckInFlight.compareAndSet(false, true)) return
         pollingScope.launch {
             try {
                 val rows = withContext(Dispatchers.Default) {
                     AudioFlingerServiceDumpUtils.dump(context)
                 } ?: return@launch
-                if (isPaused) return@launch
+                if (sessionPaused) return@launch
                 handleSessionRefs(rows)
             }
             catch (ex: Exception) {
@@ -103,7 +103,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     }
 
     fun onCaptureSilenceChanged(active: Boolean) {
-        if (isPaused) {
+        if (sessionPaused) {
             captureGapActive = false
             return
         }
@@ -147,7 +147,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
         audioPlaybackCallback = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
                 super.onPlaybackConfigChanged(configs)
-                if (isPaused) return
+                if (sessionPaused) return
 
                 Timber.i("[SPL] onPlaybackConfigChanged: ${configs?.size ?: -1} players")
                 Timber.d("Playback config changed")
@@ -240,7 +240,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 continuousPollingJob = pollingScope.launch {
                     while(continuousPollingJob != null && continuousPollingJob?.isCancelled == false)
                     {
-                        if (!isPaused) {
+                        if (!sessionPaused) {
                             pollSessionDump()
                         }
                         delay(pollingTimeout)
@@ -255,7 +255,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
     private suspend fun pollSessionDump(blocking: Boolean = true)
     {
-        if (isPaused) return
+        if (sessionPaused) return
         if(pollingMutex.isLocked && !blocking)
         {
             Timber.i("[SPL] poll: busy, event coalesced")
@@ -265,17 +265,17 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
         pollingMutex.withLock {
             do {
-                if (isPaused) return
+                if (sessionPaused) return
                 pendingDump.set(false)
                 // Разбор dumpsys (два binder-дампа + regex по всему тексту) — тяжёлый,
                 // не задерживаем на нём Main; создание эффектов (handleSessionDump)
                 // остаётся на Looper-потоке
                 val t0 = android.os.SystemClock.elapsedRealtime()
                 val dump = withContext(Dispatchers.Default) { dumpManager.dumpSessions() }
-                if (isPaused) return
+                if (sessionPaused) return
                 Timber.i("[SPL] poll: dump ${android.os.SystemClock.elapsedRealtime() - t0}ms, sessions=${dump?.sessions?.size ?: -1}")
                 handleSessionDump(dump)
-            } while(!isPaused && pendingDump.getAndSet(false))
+            } while(!sessionPaused && pendingDump.getAndSet(false))
         }
     }
 
@@ -292,7 +292,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     }
 
     override fun onReceive(context: Context?, intent: Intent?) {
-        if (isPaused) return
+        if (sessionPaused) return
         if(intent?.action == Constants.ACTION_SESSION_CHANGED) {
             // Too unreliable, most players don't implement this
             val sessionId = intent.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, AudioEffect.ERROR)
@@ -306,7 +306,7 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
     @SuppressLint("BinaryOperationInTimber")
     override fun onActiveSessionsChanged(controllers: MutableList<MediaController>?) {
-        if (isPaused) return
+        if (sessionPaused) return
         controllers ?: return
         controllers.forEach {
             Timber.d("active session changed: package ${it.packageName}; " +

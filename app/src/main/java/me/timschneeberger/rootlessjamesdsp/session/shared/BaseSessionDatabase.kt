@@ -15,7 +15,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     val sessionList = hashMapOf<Int, IEffectSession>()
     protected var isDisposing = false
     @Volatile
-    protected var isPaused = false
+    protected var sessionPaused = false
     private val changeCallbacks = mutableListOf<OnSessionChangeListener>()
     private var excludedUids = arrayOf<Int>()
     private var allowedUids: Array<Int>? = null
@@ -88,7 +88,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     }
 
     open fun setPaused(paused: Boolean) {
-        isPaused = paused
+        sessionPaused = paused
         if (paused) {
             clearSessions()
             preAttachedSids.clear()
@@ -109,7 +109,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
 
     fun update(dump: ISessionInfoDump)
     {
-        if(isDisposing || isPaused) {
+        if(isDisposing || sessionPaused) {
             Timber.d("update: SessionDatabase is disposing or paused; ignoring dump")
             return
         }
@@ -206,7 +206,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
      * по простою
      */
     fun preAttachDeadSessions(rows: List<AudioFlingerServiceDumpUtils.Dataset>) {
-        if (isDisposing || isPaused || !preAttachOnSessionDeath) return
+        if (isDisposing || sessionPaused || !preAttachOnSessionDeath) return
         val now = SystemClock.elapsedRealtime()
 
         // Упреждающее покрытие новых sid: refs audioflinger показывают трек с
@@ -327,7 +327,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     }
 
     fun addSession(sid: Int, uid: Int, packageName: String, replace: Boolean = false){
-        if (isDisposing || isPaused) {
+        if (isDisposing || sessionPaused) {
             return
         }
         if(!shouldAddSession(sid, uid, packageName)) {

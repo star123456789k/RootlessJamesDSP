@@ -23,8 +23,8 @@ class RootlessSessionManager(context: Context) : BaseSessionManager(context)
     }
 
     fun setPaused(paused: Boolean) {
-        if (isPaused == paused) return
-        isPaused = paused
+        if (sessionPaused == paused) return
+        sessionPaused = paused
         if (paused) {
             onCaptureSilenceChanged(false)
             sessionDatabase.setPaused(true)
