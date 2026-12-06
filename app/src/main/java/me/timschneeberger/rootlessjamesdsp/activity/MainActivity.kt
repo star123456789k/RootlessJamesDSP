@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.SharedPreferences
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -686,13 +687,24 @@ class MainActivity : BaseActivity() {
             return
         }
 
-        if(app.mediaProjectionStartIntent != null && isRootless() && !SdkCheck.isVanillaIceCream) {
+        if(app.mediaProjectionStartIntent != null && isRootless() && !SdkCheck.isUpsideDownCake) {
             binding.powerToggle.isToggled = true
             RootlessAudioProcessorService.start(this, app.mediaProjectionStartIntent)
             return
         }
         try {
-            capturePermissionLauncher.launch(mediaProjectionManager.createScreenCaptureIntent())
+            // On Android 14+ (API 34+), createScreenCaptureIntent() without a config
+            // defaults to "Single app" sharing, which restricts AudioPlaybackCapture to
+            // a single task while JamesDSP still mutes all other apps (~-75 dB leakage).
+            // Lock capture to the default display so system-wide audio capture always works.
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mediaProjectionManager.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay()
+                )
+            } else {
+                mediaProjectionManager.createScreenCaptureIntent()
+            }
+            capturePermissionLauncher.launch(captureIntent)
         }
         catch (ex: ActivityNotFoundException) {
             toast(getString(R.string.error_projection_api_missing))

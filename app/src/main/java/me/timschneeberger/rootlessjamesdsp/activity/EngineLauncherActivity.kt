@@ -1,6 +1,7 @@
 package me.timschneeberger.rootlessjamesdsp.activity
 
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -80,8 +81,16 @@ class EngineLauncherActivity : BaseActivity() {
             }
 
             try {
-                val captureIntent = getSystemService<MediaProjectionManager>()
-                    ?.createScreenCaptureIntent()
+                // Force full default-display capture on Android 14+ so the consent dialog
+                // cannot default to "Single app" mode and starve AudioPlaybackCapture.
+                val projectionManager = getSystemService<MediaProjectionManager>()
+                val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    projectionManager?.createScreenCaptureIntent(
+                        MediaProjectionConfig.createConfigForDefaultDisplay()
+                    )
+                } else {
+                    projectionManager?.createScreenCaptureIntent()
+                }
                 if (captureIntent != null) {
                     capturePermissionLauncher.launch(captureIntent)
                 } else {
