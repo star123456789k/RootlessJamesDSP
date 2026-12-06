@@ -32,11 +32,20 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
     private var updateNoticeOnClick: (() -> Unit)? = null
     private var updateNoticeOnCloseClick: (() -> Unit)? = null
 
-    /** Effect cards in their baseline (layout) order, resolved after inflation. */
-    private val effectCards = mutableListOf<EffectCard>()
+    /** Primary effect cards pinned at top in fixed order: Output Control, PEQ, Convolver. */
+    private val primaryCards = mutableListOf<EffectCard>()
+    /** Additional effect cards hidden under the "More" toggle until expanded. */
+    private val secondaryCards = mutableListOf<EffectCard>()
     /** Non-effect cards pinned above all effect cards (notices, device profiles). */
     private var pinnedCards = emptyList<View>()
     private val registeredPrefNames = mutableSetOf<String>()
+    private var isMoreExpanded = false
+
+    private val primaryEffectOrder = listOf(
+        R.id.card_output_control,
+        R.id.card_peq,
+        R.id.card_convolver,
+    )
 
     /** Maps the inner card id (FragmentContainerView) to its prefs file and enable key. */
     private val effectCardSpecs = listOf(
@@ -47,6 +56,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         Triple(R.id.card_peq, Constants.PREF_PEQ, R.string.key_peq_enable),
         Triple(R.id.card_dynamiceq, Constants.PREF_DYNAMICEQ, R.string.key_dynamiceq_enable),
         Triple(R.id.card_squig, Constants.PREF_SQUIG, R.string.key_squig_enable),
+        Triple(R.id.card_nosr2r, Constants.PREF_NOSR2R, R.string.key_nosr2r_enable),
         Triple(R.id.card_geq, Constants.PREF_GEQ, R.string.key_geq_enable),
         Triple(R.id.card_ddc, Constants.PREF_DDC, R.string.key_ddc_enable),
         Triple(R.id.card_convolver, Constants.PREF_CONVOLVER, R.string.key_convolver_enable),
@@ -68,14 +78,21 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
     )
 
     private data class EffectCard(
+        val innerId: Int,
         val view: View,
-        val prefName: String,
-        val enableKey: String,
+        val prefName: String?,
+        val enableKey: String?,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         prefsApp.registerOnSharedPreferenceChangeListener(this)
+        isMoreExpanded = savedInstanceState?.getBoolean(STATE_MORE_EXPANDED, false) ?: false
         super.onCreate(savedInstanceState)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_MORE_EXPANDED, isMoreExpanded)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
@@ -229,6 +246,12 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
                 ))
             .commit()
 
+        binding.moreEffectsCard.setOnClickListener {
+            isMoreExpanded = !isMoreExpanded
+            updateCardVisibility()
+            applyEffectCardOrder()
+        }
+
         collectEffectCards()
         applyEffectCardOrder()
 
@@ -246,7 +269,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
                 .unregisterOnSharedPreferenceChangeListener(this)
         }
         registeredPrefNames.clear()
-        effectCards.clear()
+        primaryCards.clear()
+        secondaryCards.clear()
         pinnedCards = emptyList()
         super.onDestroyView()
     }
@@ -256,64 +280,86 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         // Catch enable changes made outside this fragment's SharedPreferences
         // instance (service process, preset/profile loads).
         applyEffectCardOrder()
+        updateCardVisibility()
     }
 
     /**
-     * Resolve the card_container children into effect cards and pinned cards.
-     * Also registers preference change listeners on every effect prefs file
-     * (same-process SharedPreferences instances are shared across modes, so
-     * edits made by the embedded PreferenceGroupFragments fire these too).
+     * Resolve the card_container children into pinned cards, the 3 primary top cards
+     * (Output Control, PEQ, Convolver), and collapsible secondary cards.
      */
     private fun collectEffectCards() {
         val container = binding.cardContainer
-        effectCards.clear()
+        primaryCards.clear()
+        secondaryCards.clear()
         pinnedCards = emptyList()
         val pinned = mutableListOf<View>()
+        val primaryById = HashMap<Int, EffectCard>()
 
         val children = (0 until container.childCount).map { container.getChildAt(it) }
         for (child in children) {
+            if (child.id == R.id.more_effects_card) continue
+            if (child.id == R.id.translation_notice ||
+                child.id == R.id.update_notice ||
+                child.findViewById<View>(R.id.card_device_profiles) != null
+            ) {
+                pinned.add(child)
+                continue
+            }
+
             val spec = effectCardSpecs.firstOrNull { child.findViewById<View>(it.first) != null }
-            when {
-                spec != null -> effectCards.add(
-                    EffectCard(child, spec.second, getString(spec.third))
-                )
-                child.id == R.id.translation_notice ||
-                    child.id == R.id.update_notice ||
-                    child.findViewById<View>(R.id.card_device_profiles) != null -> pinned.add(child)
+            val card = when {
+                spec != null -> EffectCard(spec.first, child, spec.second, getString(spec.third))
+                child.findViewById<View>(R.id.card_measurement) != null ->
+                    EffectCard(R.id.card_measurement, child, null, null)
+                else -> EffectCard(child.id, child, null, null)
+            }
+
+            if (card.innerId in primaryEffectOrder) {
+                primaryById[card.innerId] = card
+            } else {
+                secondaryCards.add(card)
             }
         }
         pinnedCards = pinned
+        primaryEffectOrder.mapNotNullTo(primaryCards) { primaryById[it] }
 
-        effectCards.map { it.prefName }.distinct().forEach { name ->
+        (primaryCards + secondaryCards).mapNotNull { it.prefName }.distinct().forEach { name ->
             PreferenceCache.getPreferences(requireContext(), name)
                 .registerOnSharedPreferenceChangeListener(this)
             registeredPrefNames.add(name)
         }
     }
 
-    private fun isEffectEnabled(card: EffectCard): Boolean =
-        runCatching {
-            PreferenceCache.getPreferences(requireContext(), card.prefName)
-                .getBoolean(card.enableKey, false)
+    private fun isEffectEnabled(card: EffectCard): Boolean {
+        val prefName = card.prefName ?: return false
+        val enableKey = card.enableKey ?: return false
+        return runCatching {
+            PreferenceCache.getPreferences(requireContext(), prefName)
+                .getBoolean(enableKey, false)
         }.getOrDefault(false)
+    }
 
     /**
-     * Bring enabled effect cards to the top (keeping their relative order),
-     * below the pinned non-effect cards; everything else keeps baseline order.
+     * Keep pinned notices/profiles first, then Output Control, PEQ, Convolver at top,
+     * followed by the "More" toggle card, and finally secondary effects (enabled first).
      */
     private fun applyEffectCardOrder() {
-        if (!::binding.isInitialized || effectCards.isEmpty()) return
+        if (!::binding.isInitialized || (primaryCards.isEmpty() && secondaryCards.isEmpty())) return
         val container = binding.cardContainer
         val children = (0 until container.childCount).map { container.getChildAt(it) }
         if (children.size < 2) return
 
-        val enabled = effectCards.filter { isEffectEnabled(it) }.map { it.view }.toSet()
-        val pinned = pinnedCards.toSet()
+        val enabledSecondary = secondaryCards.filter { isEffectEnabled(it) }.map { it.view }
+        val disabledSecondary = secondaryCards.filterNot { isEffectEnabled(it) }.map { it.view }
 
         val ordered = ArrayList<View>(children.size)
-        ordered.addAll(children.filter { it in pinned })
-        ordered.addAll(children.filter { it in enabled })
-        ordered.addAll(children.filter { it !in pinned && it !in enabled })
+        ordered.addAll(pinnedCards)
+        ordered.addAll(primaryCards.map { it.view })
+        ordered.add(binding.moreEffectsCard)
+        ordered.addAll(enabledSecondary)
+        ordered.addAll(disabledSecondary)
+
+        updateMoreEffectsCard()
 
         if (children == ordered) return
 
@@ -344,48 +390,67 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         }
     }
 
+    private fun isDirectMode(): Boolean {
+        val modeInt = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull() ?: 1
+        return ProcessingMode.fromInt(modeInt) == ProcessingMode.DIRECT
+    }
+
+    private fun isCardAvailableInMode(card: EffectCard, directMode: Boolean): Boolean {
+        if (directMode) {
+            return card.innerId == R.id.card_peq || card.innerId == R.id.card_geq
+        }
+        if (card.innerId == R.id.card_voice_isolation) {
+            return isRootless()
+        }
+        return true
+    }
+
+    private fun updateMoreEffectsCard() {
+        if (!::binding.isInitialized) return
+        val directMode = isDirectMode()
+        val availableSecondary = secondaryCards.filter { isCardAvailableInMode(it, directMode) }
+        binding.moreEffectsCard.isVisible = availableSecondary.isNotEmpty()
+        if (availableSecondary.isEmpty()) return
+
+        val enabledSecondaryCount = availableSecondary.count { isEffectEnabled(it) }
+        binding.moreEffectsTitle.setText(
+            if (isMoreExpanded) R.string.dsp_less_effects else R.string.dsp_more_effects
+        )
+        binding.moreEffectsSummary.text = when {
+            isMoreExpanded -> getString(R.string.dsp_less_effects_summary)
+            enabledSecondaryCount > 0 -> getString(
+                R.string.dsp_more_effects_summary_active,
+                availableSecondary.size,
+                enabledSecondaryCount,
+            )
+            else -> getString(R.string.dsp_more_effects_summary, availableSecondary.size)
+        }
+        binding.moreEffectsChevron.setImageResource(
+            if (isMoreExpanded) R.drawable.ic_baseline_keyboard_arrow_up_24dp
+            else R.drawable.ic_baseline_keyboard_arrow_down_24dp
+        )
+    }
+
     /**
-     * В Direct Mode (Android EQ) capture loop не запускается, поэтому плагины
-     * JamesDSP (компрессор, бас, реверберация и т.д.) не работают.
-     * Скрываем их карточки, оставляя только EQ (GraphicEQ + PEQ).
+     * Updates visibility of primary cards, the "More" toggle, and secondary effect cards,
+     * respecting Direct Mode (Android EQ only: PEQ + GEQ) and Rootless-only features.
      */
     private fun updateCardVisibility() {
-        val modeInt = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull() ?: 1
-        val mode = ProcessingMode.fromInt(modeInt)
-        val directMode = mode == ProcessingMode.DIRECT
+        if (!::binding.isInitialized) return
+        val directMode = isDirectMode()
 
-        // В Direct Mode доступны только EQ-карточки (GEQ + PEQ через AndroidEq/DynamicsProcessing);
-        // Multi EQ — нативный плагин JamesDSP, требует capture loop — скрываем
-        binding.cardEq.isVisible = !directMode
-        binding.cardDynamiceq.isVisible = !directMode
-        // Остальные плагины тоже требуют capture loop — скрываем
-        binding.cardCompressor.isVisible = !directMode
-        binding.cardBass.isVisible = !directMode
-        binding.cardDdc.isVisible = !directMode
-        binding.cardConvolver.isVisible = !directMode
-        binding.cardLiveprog.isVisible = !directMode
-        binding.cardTube.isVisible = !directMode
-        binding.cardHarmonicExpander.isVisible = !directMode
-        binding.cardSubharmonicExpander.isVisible = !directMode
-        binding.cardNosr2r.isVisible = !directMode
-        binding.cardStereowide.isVisible = !directMode
-        binding.cardCrossfeed.isVisible = !directMode
-        binding.cardReverb.isVisible = !directMode
-        binding.cardLoudness.isVisible = !directMode
-        binding.cardFetcomp.isVisible = !directMode
-        binding.cardClarity.isVisible = !directMode
-        binding.cardFieldsurround.isVisible = !directMode
-        binding.cardAgc.isVisible = !directMode
-        binding.cardCure.isVisible = !directMode
-        binding.cardTape.isVisible = !directMode
-        // The enhancer runs in this process, so the root HAL engine cannot host it
-        binding.cardVoiceIsolation.isVisible = !directMode && isRootless()
-        // Output control (limiter) тоже не работает без capture loop
-        binding.cardOutputControl.isVisible = !directMode
-        // Measurement (MEOW) бесполезен без capture loop
+        primaryCards.forEach { card ->
+            card.view.isVisible = isCardAvailableInMode(card, directMode)
+        }
+        secondaryCards.forEach { card ->
+            card.view.isVisible = isMoreExpanded && isCardAvailableInMode(card, directMode)
+        }
+
+        // Keep inner containers aligned with wrapper visibility
         binding.cardSquig.isVisible = !directMode
         binding.cardSquigPreview.isVisible = !directMode
-        binding.cardMeasurement.isVisible = !directMode
+
+        updateMoreEffectsCard()
     }
 
     private fun hideTranslationNotice() {
@@ -425,6 +490,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
     }
 
     companion object {
+        private const val STATE_MORE_EXPANDED = "state_more_expanded"
+
         fun newInstance(): DspFragment {
             return DspFragment()
         }

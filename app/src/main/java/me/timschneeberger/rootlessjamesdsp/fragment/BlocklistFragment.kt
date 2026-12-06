@@ -35,7 +35,6 @@ import org.koin.android.ext.android.inject
 class BlocklistFragment : Fragment() {
 
     private lateinit var binding: FragmentBlocklistBinding
-    private lateinit var appsListFragment: AppsListFragment
     private lateinit var adapter: AppBlocklistAdapter
 
     private val dumpManager: DumpManager by inject()
@@ -61,10 +60,13 @@ class BlocklistFragment : Fragment() {
 
         sessionRecordingPolicyManager = SessionRecordingPolicyManager(requireContext())
 
-        appsListFragment = AppsListFragment()
-        appListViewModel.selectedItem.observe(viewLifecycleOwner) { (appName, packageName, _, _, uid) ->
-            // TODO merge BlockedApp and AppInfo?
-            viewModel.insert(BlockedApp(uid, packageName, appName))
+        appListViewModel.selectedItems.observe(viewLifecycleOwner) { selectedApps ->
+            if (selectedApps.isEmpty()) return@observe
+            val blocked = selectedApps
+                .distinctBy { it.uid }
+                .map { BlockedApp(it.uid, it.packageName, it.appName) }
+            viewModel.insertAll(blocked)
+            appListViewModel.clearSelectedItems()
         }
 
         adapter = AppBlocklistAdapter()
@@ -161,8 +163,11 @@ class BlocklistFragment : Fragment() {
     }
 
     fun showAppSelector() {
-        if(!appsListFragment.isAdded)
-            appsListFragment.show(childFragmentManager, AppsListFragment::class.java.name)
+        val tag = AppsListFragment::class.java.name
+        if (childFragmentManager.findFragmentByTag(tag) == null) {
+            val existingUids = viewModel.blockedApps.value?.map { it.uid }?.toIntArray() ?: intArrayOf()
+            AppsListFragment.newInstance(existingUids).show(childFragmentManager, tag)
+        }
     }
 
     private fun updateUnsupportedApps() {

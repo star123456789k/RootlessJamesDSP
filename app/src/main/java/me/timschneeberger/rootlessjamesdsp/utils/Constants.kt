@@ -63,6 +63,7 @@ object Constants {
     const val ACTION_REPORT_SAMPLE_RATE = BuildConfig.APPLICATION_ID + ".action.service.REPORT_SAMPLE_RATE"
     const val ACTION_BACKUP_RESTORED = BuildConfig.APPLICATION_ID + ".action.backup.RESTORED"
     const val ACTION_ACTIVE_PROFILES_CHANGED = BuildConfig.APPLICATION_ID + ".action.profiles.ACTIVE_CHANGED"
+    const val ACTION_CAPTURE_PERMISSION_DENIED = BuildConfig.APPLICATION_ID + ".action.service.CAPTURE_PERMISSION_DENIED"
 
     // Intent extras
     const val EXTRA_SAMPLE_RATE = BuildConfig.APPLICATION_ID + ".extra.service.SAMPLE_RATE"

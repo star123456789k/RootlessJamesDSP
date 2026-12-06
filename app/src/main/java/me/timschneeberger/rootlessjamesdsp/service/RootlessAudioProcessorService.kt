@@ -2,6 +2,9 @@ package me.timschneeberger.rootlessjamesdsp.service
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -26,9 +29,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicLong
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import androidx.lifecycle.Observer
 import androidx.lifecycle.asLiveData
@@ -40,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.androideq.AndroidEq
 import me.timschneeberger.rootlessjamesdsp.audio.ProcessingMode
 import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackCaptureClient
@@ -259,6 +266,27 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Media projection token
     private var mediaProjection: MediaProjection? = null
     private var mediaProjectionStartIntent: Intent? = null
+    private var currentFgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+    @Volatile
+    private var isReleasingProjection = false
+    private var projectionRequestInFlight = false
+    private var projectionRequestStartedAtMs = 0L
+    private var projectionDeniedForDeviceId: String? = null
+    private var lastObservedDeviceId: String? = null
+    private var userPresentReceiverRegistered = false
+
+    private val userPresentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_USER_PRESENT) return
+            if (isServiceStarted && isPausedForProfile && !isServiceDisposing) {
+                Timber.d("Device unlocked while in profile standby; checking active profile")
+                projectionRequestInFlight = false
+                projectionDeniedForDeviceId = null
+                mainHandler.removeCallbacks(outputRouteUpdateRunnable)
+                handleOutputRouteChanged(usbChanged = false)
+            }
+        }
+    }
 
     // Processing
     private var recreateRecorderRequested = false
@@ -396,8 +424,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         filter.addAction(ACTION_SERVICE_SOFT_REBOOT_CORE)
         filter.addAction(Constants.ACTION_SQUIG_PEQ_CHANGED)
         filter.addAction(Constants.ACTION_ACTIVE_PROFILES_CHANGED)
+        filter.addAction(Constants.ACTION_CAPTURE_PERMISSION_DENIED)
         filter.addAction(me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.ACTION_VOLUME_CHANGED)
         registerLocalReceiver(broadcastReceiver, filter)
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                userPresentReceiver,
+                IntentFilter(Intent.ACTION_USER_PRESENT),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            userPresentReceiverRegistered = true
+        }.onFailure {
+            Timber.w(it, "Failed to register ACTION_USER_PRESENT receiver")
+        }
 
         // Setup shared preferences
         preferences.registerOnSharedPreferenceChangeListener(preferencesListener)
@@ -419,17 +459,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // No need to recreate in this stage
         recreateRecorderRequested = false
 
-        // Launch foreground service. Shizuku captures in its own privileged
-        // process, so this service has mediaPlayback rather than projection FGS type.
-        val fgsType = if (processingMode == ProcessingMode.DIRECT || loopbackCapture)
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        else
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        // Always start foreground with MEDIA_PLAYBACK first so profile standby NEVER
+        // activates FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or triggers the red status-bar
+        // screen-capture indicator. We promote to MEDIA_PROJECTION only right before
+        // acquiring MediaProjection for an allowed profile.
+        val initialDevice = routingObserver.refreshCurrentDevice()
+        lastObservedDeviceId = initialDevice?.id
+        val initialNotification = if (!shouldCaptureForDevice(initialDevice)) {
+            ServiceNotificationHelper.createProfilePausedNotification(this, initialDevice?.name)
+        } else {
+            ServiceNotificationHelper.createServiceNotification(this, arrayOf())
+        }
         startForeground(
             Notifications.ID_SERVICE_STATUS,
-            ServiceNotificationHelper.createServiceNotification(this, arrayOf()),
-            fgsType
+            initialNotification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
         )
+        currentFgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
     }
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
@@ -454,56 +500,114 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
         }
 
-        if (isRunning || isPausedForProfile) {
+        if (isRunning) {
             return START_NOT_STICKY
         }
 
         // Cancel outdated notifications
+        notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
         notificationManager.cancel(Notifications.ID_SERVICE_SESSION_LOSS)
         notificationManager.cancel(Notifications.ID_SERVICE_APPCOMPAT)
 
         // Direct Mode and privileged loopback must work without projection extras.
         val isDirectMode = processingMode == ProcessingMode.DIRECT
         val needsProjection = !isDirectMode && !loopbackCapture
-        mediaProjectionStartIntent = if (needsProjection)
+        val incomingProjectionData: Intent? = if (needsProjection) {
             intent.extras?.getParcelableAs(EXTRA_MEDIA_PROJECTION_DATA)
-        else
-            null
-
-        mediaProjection = if (!needsProjection) {
-            null
         } else {
-            try {
-                mediaProjectionManager.getMediaProjection(
-                    Activity.RESULT_OK,
-                    mediaProjectionStartIntent!!
-                )
-            } catch (ex: Exception) {
-                Timber.e("Failed to acquire media projection")
-                sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
-                Timber.e(ex)
-                null
-            }
+            null
         }
 
-        mediaProjection?.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
+        val currentDevice = routingObserver.refreshCurrentDevice()
+        lastObservedDeviceId = currentDevice?.id
+        val allowed = shouldCaptureForDevice(currentDevice)
 
-        if (mediaProjection != null || !needsProjection) {
+        // Already started in standby: attach a newly granted MediaProjection token when an
+        // allowed profile becomes active (or discard if the route already switched back OFF).
+        if (isPausedForProfile) {
+            if (incomingProjectionData != null) {
+                projectionRequestInFlight = false
+                projectionDeniedForDeviceId = null
+                if (!allowed) {
+                    Timber.i("Ignoring MediaProjection token because current profile '${currentDevice?.name}' is OFF")
+                    sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
+                    pauseCaptureForProfile(currentDevice)
+                    return START_NOT_STICKY
+                }
+                if (acquireMediaProjection(incomingProjectionData)) {
+                    isPausedForProfile = false
+                    isProcessorDisposing = false
+                    recreateRecorderRequested = false
+                    sessionManager?.setPaused(false)
+                    startRecording()
+                    return START_REDELIVER_INTENT
+                }
+                Timber.w("Failed to acquire MediaProjection while resuming from standby")
+                pauseCaptureForProfile(currentDevice)
+                ServiceNotificationHelper.pushPermissionPromptNotification(this)
+                return START_NOT_STICKY
+            }
+
+            if (allowed) {
+                projectionDeniedForDeviceId = null
+                resumeCaptureForProfile()
+            }
+            return START_NOT_STICKY
+        }
+
+        // Active profile is OFF at startup: enter standby with MEDIA_PLAYBACK FGS and NO MediaProjection.
+        if (!allowed) {
+            if (incomingProjectionData != null) {
+                sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
+            }
             isServiceStarted = true
+            preferences.set(R.string.key_powered_on, true)
+            pauseCaptureForProfile(currentDevice)
+            sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STARTED))
+            return START_NOT_STICKY
+        }
+
+        // Active profile is ON and mode does not need MediaProjection (Direct or Shizuku loopback).
+        if (!needsProjection) {
+            mediaProjectionStartIntent = null
+            mediaProjection = null
+            isServiceStarted = true
+            preferences.set(R.string.key_powered_on, true)
             startRecording()
             sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STARTED))
-        } else {
-            Timber.w("Failed to capture audio")
-            stopSelf()
+            return START_REDELIVER_INTENT
         }
 
-        return START_REDELIVER_INTENT
+        // Active profile is ON in MediaProjection mode, but service was started without a token
+        // (e.g. device connected right between UI check and onStartCommand): enter standby and request token.
+        if (incomingProjectionData == null) {
+            isServiceStarted = true
+            preferences.set(R.string.key_powered_on, true)
+            pauseCaptureForProfile(currentDevice)
+            sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STARTED))
+            requestMediaProjectionForResume(currentDevice)
+            return START_NOT_STICKY
+        }
+
+        if (acquireMediaProjection(incomingProjectionData)) {
+            isServiceStarted = true
+            preferences.set(R.string.key_powered_on, true)
+            startRecording()
+            sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_STARTED))
+            return START_REDELIVER_INTENT
+        }
+
+        Timber.w("Failed to capture audio")
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         isServiceDisposing = true
         isServiceStarted = false
         isPausedForProfile = false
+        projectionRequestInFlight = false
+        isReleasingProjection = true
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
 
@@ -560,6 +664,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Unregister receivers and release resources
         unregisterLocalReceiver(broadcastReceiver)
+        if (userPresentReceiverRegistered) {
+            runCatching { unregisterReceiver(userPresentReceiver) }
+            userPresentReceiverRegistered = false
+        }
 
         sessionManager?.sessionPolicyDatabase?.unregisterOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
         sessionManager?.sessionDatabase?.unregisterOnSessionChangeListener(onSessionChangeListener)
@@ -588,8 +696,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private val prefsVar = preferencesVar
         override fun onStop() {
             val service = serviceRef.get() ?: return
-            if(service.isServiceDisposing) {
-                // Planned shutdown
+            if(service.isServiceDisposing || service.isPausedForProfile || service.isReleasingProjection) {
+                // Planned shutdown or profile standby release
                 return
             }
 
@@ -636,8 +744,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 ACTION_SERVICE_SOFT_REBOOT_CORE -> requestAudioRecordRecreation()
                 Constants.ACTION_ACTIVE_PROFILES_CHANGED -> {
                     if (isServiceStarted && !isServiceDisposing) {
+                        projectionRequestInFlight = false
+                        projectionDeniedForDeviceId = null
                         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
                         handleOutputRouteChanged(usbChanged = false)
+                    }
+                }
+                Constants.ACTION_CAPTURE_PERMISSION_DENIED -> {
+                    projectionRequestInFlight = false
+                    val keyguardLocked = getSystemService<KeyguardManager>()?.isKeyguardLocked == true
+                    if (!keyguardLocked) {
+                        projectionDeniedForDeviceId = routingObserver.currentDevice?.id
+                    }
+                    if (isServiceStarted && isPausedForProfile && !isServiceDisposing) {
+                        val dev = routingObserver.refreshCurrentDevice()
+                        if (shouldCaptureForDevice(dev)) {
+                            ServiceNotificationHelper.pushPermissionPromptNotification(this@RootlessAudioProcessorService)
+                        }
                     }
                 }
                 me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.ACTION_VOLUME_CHANGED -> {
@@ -843,8 +966,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Only run audio processing when the active output device matches a user-selected profile.
         val currentDevice = routingObserver.refreshCurrentDevice()
+        if (currentDevice?.id != lastObservedDeviceId) {
+            lastObservedDeviceId = currentDevice?.id
+            projectionDeniedForDeviceId = null
+        }
         if (!shouldCaptureForDevice(currentDevice)) {
             pauseCaptureForProfile(currentDevice)
+            return
+        }
+        if (!AndroidEq.isEnabled && !loopbackCapture && mediaProjection == null) {
+            Timber.i("startRecording: MediaProjection not active yet; staying in standby and requesting authorization")
+            isPausedForProfile = true
+            sessionManager?.setPaused(true)
+            updateForegroundServiceType(
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                ServiceNotificationHelper.createProfilePausedNotification(this, currentDevice?.name),
+            )
+            requestMediaProjectionForResume(currentDevice)
             return
         }
         isPausedForProfile = false
@@ -1479,10 +1617,131 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         return allowed
     }
 
+    private fun updateForegroundServiceType(fgsType: Int, notification: Notification): Boolean {
+        return try {
+            startForeground(Notifications.ID_SERVICE_STATUS, notification, fgsType)
+            currentFgsType = fgsType
+            true
+        } catch (ex: Exception) {
+            Timber.e(ex, "Failed to update foreground service type to $fgsType")
+            notificationManager.notify(Notifications.ID_SERVICE_STATUS, notification)
+            false
+        }
+    }
+
+    private fun acquireMediaProjection(projectionData: Intent): Boolean {
+        val activeNotification = ServiceNotificationHelper.createServiceNotification(this, notificationSessions)
+        if (!updateForegroundServiceType(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION, activeNotification)) {
+            sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
+            return false
+        }
+
+        val projection = try {
+            mediaProjectionManager.getMediaProjection(Activity.RESULT_OK, projectionData)
+        } catch (ex: Exception) {
+            Timber.e(ex, "Failed to acquire media projection")
+            sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
+            null
+        }
+
+        if (projection == null) {
+            mediaProjectionStartIntent = null
+            mediaProjection = null
+            return false
+        }
+
+        mediaProjectionStartIntent = projectionData
+        mediaProjection = projection
+        projection.registerCallback(projectionCallback, mainHandler)
+        return true
+    }
+
+    private fun releaseMediaProjectionForStandby() {
+        val existingProjection = mediaProjection
+        if (existingProjection == null && mediaProjectionStartIntent == null) {
+            return
+        }
+        Timber.i("Releasing MediaProjection for profile standby (clears capture indicator)")
+        isReleasingProjection = true
+        try {
+            existingProjection?.unregisterCallback(projectionCallback)
+            existingProjection?.stop()
+        } catch (ex: Exception) {
+            Timber.w(ex, "Error while stopping MediaProjection for standby")
+        } finally {
+            mediaProjection = null
+            mediaProjectionStartIntent = null
+            isReleasingProjection = false
+        }
+        sendLocalBroadcast(Intent(Constants.ACTION_DISCARD_AUTHORIZATION))
+    }
+
+    private fun isAppInForeground(): Boolean {
+        if (preferencesVar.get<Boolean>(R.string.key_is_activity_active)) {
+            return true
+        }
+        val processInfo = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(processInfo)
+        return processInfo.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    }
+
+    private fun requestMediaProjectionForResume(device: RoutingObserver.Device?) {
+        if (isServiceDisposing || !isServiceStarted) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (projectionRequestInFlight && (now - projectionRequestStartedAtMs) < PROJECTION_REQUEST_TIMEOUT_MS) {
+            Timber.d("MediaProjection resume request already in flight")
+            return
+        }
+        val deviceId = device?.id
+        if (deviceId != null && deviceId == projectionDeniedForDeviceId) {
+            Timber.d("Skipping automatic MediaProjection re-prompt for '$deviceId' after user cancellation")
+            return
+        }
+
+        val keyguardLocked = getSystemService<KeyguardManager>()?.isKeyguardLocked == true
+        if (keyguardLocked) {
+            Timber.i("Keyguard is locked; deferring MediaProjection resume until unlock")
+            ServiceNotificationHelper.pushPermissionPromptNotification(this)
+            return
+        }
+
+        val canLaunchLauncher = Settings.canDrawOverlays(this) || isAppInForeground()
+        if (!canLaunchLauncher) {
+            Timber.i("App is in background without overlay permission; posting tap-to-resume notification")
+            ServiceNotificationHelper.pushPermissionPromptNotification(this)
+            return
+        }
+
+        projectionRequestInFlight = true
+        projectionRequestStartedAtMs = now
+        Timber.i("Launching EngineLauncherActivity to acquire MediaProjection for '${device?.name}'")
+        try {
+            startActivity(
+                Intent(this, EngineLauncherActivity::class.java).apply {
+                    putExtra(EngineLauncherActivity.EXTRA_FORCE_CAPTURE_REQUEST, true)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_NO_USER_ACTION or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                }
+            )
+        } catch (ex: Exception) {
+            projectionRequestInFlight = false
+            Timber.w(ex, "Failed to launch EngineLauncherActivity; falling back to notification")
+            ServiceNotificationHelper.pushPermissionPromptNotification(this)
+        }
+    }
+
     private fun handleOutputRouteChanged(usbChanged: Boolean) {
         if (!isServiceStarted || isServiceDisposing) return
 
         val currentDevice = routingObserver.refreshCurrentDevice()
+        if (currentDevice?.id != lastObservedDeviceId) {
+            lastObservedDeviceId = currentDevice?.id
+            projectionDeniedForDeviceId = null
+        }
+
         val allowed = shouldCaptureForDevice(currentDevice)
         if (!allowed) {
             pauseCaptureForProfile(currentDevice)
@@ -1509,7 +1768,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val wasRunning = isRunning
         val alreadyPaused = isPausedForProfile
         isPausedForProfile = true
+        projectionRequestInFlight = false
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
 
         if (wasRunning) {
             Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; stopping audio processing")
@@ -1520,20 +1781,39 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 mainHandler.postDelayed(pendingProfilePauseStopRetry, PROFILE_PAUSE_STOP_RETRY_MS)
             }
         } else if (!alreadyPaused) {
-            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; paused until a selected profile connects")
+            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; standby without capture")
         }
+
+        // Completely stop & release MediaProjection and downgrade FGS type to MEDIA_PLAYBACK
+        // so Android removes the red status-bar screen-capture indicator while in standby.
+        releaseMediaProjectionForStandby()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             clearPreferredUsbMixer()
         }
         sessionManager?.setPaused(true)
         notificationSessions = emptyArray()
-        ServiceNotificationHelper.pushProfilePausedNotification(this, device?.name)
+        val pausedNotification = ServiceNotificationHelper.createProfilePausedNotification(this, device?.name)
+        if (currentFgsType != ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK) {
+            updateForegroundServiceType(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK, pausedNotification)
+        } else {
+            notificationManager.notify(Notifications.ID_SERVICE_STATUS, pausedNotification)
+        }
     }
 
     private fun resumeCaptureForProfile() {
         if (isServiceDisposing || !isServiceStarted) return
         if (!isPausedForProfile) return
+
+        val currentDevice = routingObserver.refreshCurrentDevice()
+        if (currentDevice?.id != lastObservedDeviceId) {
+            lastObservedDeviceId = currentDevice?.id
+            projectionDeniedForDeviceId = null
+        }
+        if (!shouldCaptureForDevice(currentDevice)) {
+            pauseCaptureForProfile(currentDevice)
+            return
+        }
 
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
         // Guard against duplicate capture threads (BUG-02) if previous thread is still exiting
@@ -1544,6 +1824,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 mainHandler.postDelayed(outputRouteUpdateRunnable, OUTPUT_ROUTE_SETTLE_DELAY_MS)
                 return
             }
+        }
+
+        val needsProjection = processingMode != ProcessingMode.DIRECT && !loopbackCapture
+        if (needsProjection && mediaProjection == null) {
+            Timber.i("Selected output profile '${currentDevice?.name}' active; requesting MediaProjection to resume")
+            requestMediaProjectionForResume(currentDevice)
+            return
         }
 
         Timber.i("Selected output profile active; resuming audio processing")
@@ -2032,6 +2319,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         )
         private const val OUTPUT_ROUTE_SETTLE_DELAY_MS = 250L
         private const val PROFILE_PAUSE_STOP_RETRY_MS = 200L
+        private const val PROJECTION_REQUEST_TIMEOUT_MS = 15_000L
         private const val USB_ROUTE_SETTLE_DELAY_MS = 750L
         private const val USB_HARDWARE_RATE_SETTLE_DELAY_MS = 500L
         private const val CONTENT_RATE_SETTLE_DELAY_MS = 700L

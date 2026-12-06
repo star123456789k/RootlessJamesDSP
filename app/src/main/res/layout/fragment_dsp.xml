@@ -58,6 +58,7 @@
                 android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Primary 3 cards pinned at top: Output Control, PEQ, Convolver -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -65,50 +66,6 @@
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_output_control"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_compressor"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_bass"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_eq"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_measurement"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>
@@ -130,6 +87,118 @@
             android:layout_marginHorizontal="1dp">
 
             <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_convolver"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Expand / collapse toggle for all other DSP effects -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/more_effects_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:clickable="true"
+            android:focusable="true">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="20dp"
+                android:paddingVertical="14dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/more_effects_title"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/dsp_more_effects"
+                        android:textAppearance="?attr/textAppearanceTitleMedium" />
+
+                    <TextView
+                        android:id="@+id/more_effects_summary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?android:attr/textColorSecondary"
+                        tools:text="24 more effects" />
+                </LinearLayout>
+
+                <ImageView
+                    android:id="@+id/more_effects_chevron"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="12dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_baseline_keyboard_arrow_down_24dp"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Secondary effect cards (collapsed by default) -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_compressor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_bass"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_eq"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_measurement"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
+
+            <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_dynamiceq"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
@@ -138,7 +207,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -160,7 +230,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_nosr2r"
@@ -171,7 +242,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_geq"
@@ -182,7 +254,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_ddc"
@@ -193,18 +266,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_convolver"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_liveprog"
@@ -215,7 +278,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_tube"
@@ -226,7 +290,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_harmonic_expander"
@@ -237,7 +302,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_subharmonic_expander"
@@ -248,7 +314,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_stereowide"
@@ -259,7 +326,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_crossfeed"
@@ -270,7 +338,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_reverb"
@@ -281,7 +350,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_loudness"
@@ -292,7 +362,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_fetcomp"
@@ -303,7 +374,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_clarity"
@@ -314,7 +386,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_fieldsurround"
@@ -325,7 +398,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_agc"
@@ -336,7 +410,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_cure"
@@ -347,7 +422,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_tape"
@@ -358,7 +434,8 @@
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp">
+            android:layout_marginHorizontal="1dp"
+            android:visibility="gone">
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_voice_isolation"

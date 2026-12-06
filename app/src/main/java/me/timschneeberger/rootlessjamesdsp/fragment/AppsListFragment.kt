@@ -12,11 +12,14 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.adapter.AppsListAdapter
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentApplistSheetBinding
 import me.timschneeberger.rootlessjamesdsp.model.AppInfo
@@ -30,9 +33,24 @@ class AppsListFragment : BottomSheetDialogFragment() {
     private lateinit var adapter: AppsListAdapter
     private lateinit var watcher: TextWatcher
 
-    // Using the activityViewModels() Kotlin property delegate from the
-    // fragment-ktx artifact to retrieve the ViewModel in the activity scope
-    private val viewModel: ItemViewModel<AppInfo> by viewModels({requireParentFragment()})
+    // Retrieve the shared ViewModel in the parent fragment scope
+    private val viewModel: ItemViewModel<AppInfo> by viewModels({ requireParentFragment() })
+
+    override fun onStart() {
+        super.onStart()
+        val bottomSheetDialog = dialog as? BottomSheetDialog ?: return
+        val bottomSheet = bottomSheetDialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            ?: return
+        val targetHeight = (resources.displayMetrics.heightPixels * 0.85f).toInt()
+        bottomSheet.layoutParams = bottomSheet.layoutParams.apply {
+            height = targetHeight
+        }
+        BottomSheetBehavior.from(bottomSheet).apply {
+            peekHeight = targetHeight
+            skipCollapsed = true
+            state = BottomSheetBehavior.STATE_EXPANDED
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -53,10 +71,19 @@ class AppsListFragment : BottomSheetDialogFragment() {
         binding.filter.text?.clear()
 
         adapter = AppsListAdapter()
-        adapter.setOnItemClickListener {
-            viewModel.selectItem(it)
-            this.dismiss()
+        adapter.existingUids = arguments?.getIntArray(ARG_EXISTING_UIDS)?.toSet().orEmpty()
+        adapter.setOnSelectionChangedListener { count ->
+            updateSelectionBar(count)
         }
+
+        binding.confirmButton.setOnClickListener {
+            val selectedApps = adapter.getSelectedApps()
+            if (selectedApps.isNotEmpty()) {
+                viewModel.selectItems(selectedApps)
+                dismiss()
+            }
+        }
+        updateSelectionBar(0)
 
         binding.recyclerview.adapter = adapter
         binding.recyclerview.layoutManager = LinearLayoutManagerWrapper(requireContext())
@@ -65,6 +92,7 @@ class AppsListFragment : BottomSheetDialogFragment() {
             binding.loader.isVisible = true
             binding.recyclerview.isVisible = false
             binding.filter.isEnabled = false
+            binding.confirmButton.isEnabled = false
 
             val packageManager = requireContext().packageManager
             val appsData = withContext(Dispatchers.IO) {
@@ -80,7 +108,7 @@ class AppsListFragment : BottomSheetDialogFragment() {
                             it.uid
                         )
                     }
-                .sortedWith(compareBy({ !it.isSystem }, { it.appName }))
+                    .sortedWith(compareBy({ !it.isSystem }, { it.appName.lowercase() }))
             }
 
             adapter.dataList = appsData
@@ -89,8 +117,24 @@ class AppsListFragment : BottomSheetDialogFragment() {
             binding.loader.isVisible = false
             binding.recyclerview.isVisible = true
             binding.filter.isEnabled = true
+            updateSelectionBar(adapter.getSelectedCount())
         }
         return binding.root
+    }
+
+    private fun updateSelectionBar(count: Int) {
+        if (!::binding.isInitialized) return
+        binding.selectionCount.text = if (count > 0) {
+            getString(R.string.app_list_selected_count, count)
+        } else {
+            getString(R.string.app_list_select_hint)
+        }
+        binding.confirmButton.text = if (count > 0) {
+            getString(R.string.app_list_add_selected, count)
+        } else {
+            getString(R.string.app_list_add)
+        }
+        binding.confirmButton.isEnabled = count > 0
     }
 
     override fun onDestroyView() {
@@ -103,8 +147,14 @@ class AppsListFragment : BottomSheetDialogFragment() {
     }
 
     companion object {
-        fun newInstance(): AppsListFragment {
-            return AppsListFragment()
+        private const val ARG_EXISTING_UIDS = "existing_uids"
+
+        fun newInstance(existingUids: IntArray = intArrayOf()): AppsListFragment {
+            return AppsListFragment().apply {
+                arguments = Bundle().apply {
+                    putIntArray(ARG_EXISTING_UIDS, existingUids)
+                }
+            }
         }
     }
 }

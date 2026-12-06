@@ -1231,4 +1231,18 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="active_profiles_settings_summary_empty">No profiles selected — currently OFF for all outputs</string>
     <string name="active_profiles_settings_summary_disabled">Disabled — ON for all output devices</string>
     <string name="notification_profile_paused">Paused (%1$s)</string>
+
+    <!-- Main DSP collapsible extra effects -->
+    <string name="dsp_more_effects">More effects</string>
+    <string name="dsp_less_effects">Show less</string>
+    <string name="dsp_more_effects_summary">%1$d more effects</string>
+    <string name="dsp_more_effects_summary_active">%1$d more effects • %2$d enabled</string>
+    <string name="dsp_less_effects_summary">Tap to hide additional effects</string>
+
+    <!-- Multi-select excluded/included app picker -->
+    <string name="app_list_select_hint">Select one or more apps</string>
+    <string name="app_list_selected_count">%1$d selected</string>
+    <string name="app_list_add">Add</string>
+    <string name="app_list_add_selected">Add (%1$d)</string>
+    <string name="app_list_already_added">%1$s • Already added</string>
 </resources>

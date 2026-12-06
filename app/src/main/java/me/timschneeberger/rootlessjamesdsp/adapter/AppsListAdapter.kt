@@ -9,53 +9,87 @@ import android.widget.Filterable
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.checkbox.MaterialCheckBox
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.model.AppInfo
 
-class AppsListAdapter: RecyclerView.Adapter<AppsListAdapter.ViewHolder>(), Filterable {
+class AppsListAdapter : RecyclerView.Adapter<AppsListAdapter.ViewHolder>(), Filterable {
+    var existingUids: Set<Int> = emptySet()
+
+    private val selectedPackages = LinkedHashSet<String>()
+
     var dataList: List<AppInfo> = emptyList()
         @SuppressLint("NotifyDataSetChanged")
         set(value) {
             field = value
+            val availablePackages = value.mapTo(HashSet()) { it.packageName }
+            selectedPackages.retainAll(availablePackages)
             filteredDataList = value
             notifyDataSetChanged()
+            onSelectionChangedListener?.onSelectionChanged(selectedPackages.size)
         }
 
     private var filteredDataList: List<AppInfo> = emptyList()
 
-    inner class ViewHolder(rootView: ViewGroup): RecyclerView.ViewHolder(rootView), View.OnClickListener {
+    inner class ViewHolder(private val rootView: ViewGroup) :
+        RecyclerView.ViewHolder(rootView), View.OnClickListener {
 
-        init { rootView.setOnClickListener(this) }
+        init {
+            rootView.setOnClickListener(this)
+        }
 
         private val titleView = rootView.findViewById<TextView>(android.R.id.title)
         private val summaryView = rootView.findViewById<TextView>(android.R.id.summary)
         private val iconView = rootView.findViewById<ImageView>(android.R.id.icon)
+        private val checkBox = rootView.findViewById<MaterialCheckBox>(R.id.checkbox)
 
         var data: AppInfo? = null
             set(value) {
                 field = value
                 value ?: return
+                val alreadyAdded = value.uid in existingUids
+                val isSelected = alreadyAdded || value.packageName in selectedPackages
+
                 titleView.text = value.appName
-                summaryView.text = value.packageName
+                summaryView.text = if (alreadyAdded) {
+                    rootView.context.getString(R.string.app_list_already_added, value.packageName)
+                } else {
+                    value.packageName
+                }
                 iconView.setImageDrawable(value.icon)
+                checkBox.isChecked = isSelected
+                checkBox.isEnabled = !alreadyAdded
+                rootView.isEnabled = !alreadyAdded
+                rootView.alpha = if (alreadyAdded) 0.55f else 1.0f
             }
 
         override fun onClick(v: View) {
-            data?.let {
-                onItemClickListener?.onItemClick(it)
+            val item = data ?: return
+            if (item.uid in existingUids) return
+
+            if (!selectedPackages.add(item.packageName)) {
+                selectedPackages.remove(item.packageName)
             }
+            checkBox.isChecked = item.packageName in selectedPackages
+            onSelectionChangedListener?.onSelectionChanged(selectedPackages.size)
         }
     }
 
-    fun interface OnItemClickListener {
-        fun onItemClick(appInfo: AppInfo)
+    fun interface OnSelectionChangedListener {
+        fun onSelectionChanged(selectedCount: Int)
     }
 
-    private var onItemClickListener: OnItemClickListener? = null
+    private var onSelectionChangedListener: OnSelectionChangedListener? = null
 
-    fun setOnItemClickListener(listener: OnItemClickListener) {
-        this.onItemClickListener = listener
+    fun setOnSelectionChangedListener(listener: OnSelectionChangedListener) {
+        this.onSelectionChangedListener = listener
     }
+
+    fun getSelectedApps(): List<AppInfo> {
+        return dataList.filter { it.packageName in selectedPackages && it.uid !in existingUids }
+    }
+
+    fun getSelectedCount(): Int = selectedPackages.size
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
         ViewHolder(
@@ -64,7 +98,7 @@ class AppsListAdapter: RecyclerView.Adapter<AppsListAdapter.ViewHolder>(), Filte
         )
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        if(position >= itemCount)
+        if (position >= itemCount)
             return
         holder.data = filteredDataList[position]
     }
@@ -74,30 +108,23 @@ class AppsListAdapter: RecyclerView.Adapter<AppsListAdapter.ViewHolder>(), Filte
     override fun getFilter(): Filter {
         return object : Filter() {
             override fun performFiltering(constraint: CharSequence?): FilterResults {
-                val charString = constraint?.toString() ?: ""
-                filteredDataList =
-                    if (charString.isEmpty())
-                        dataList
-                    else {
-                        val filteredList = arrayListOf<AppInfo>()
-                        dataList
-                            .filter {
-                                it.appName.contains(constraint!!, true)
-                            }
-                            .forEach { filteredList.add(it) }
-                        filteredList
+                val query = constraint?.toString()?.trim().orEmpty()
+                val snapshot = dataList
+                val filtered = if (query.isEmpty()) {
+                    snapshot
+                } else {
+                    snapshot.filter {
+                        it.appName.contains(query, ignoreCase = true) ||
+                            it.packageName.contains(query, ignoreCase = true)
                     }
-                return FilterResults().apply { values = filteredDataList }
+                }
+                return FilterResults().apply { values = filtered }
             }
 
             @SuppressLint("NotifyDataSetChanged")
             @Suppress("UNCHECKED_CAST")
             override fun publishResults(constraint: CharSequence?, results: FilterResults?) {
-
-                filteredDataList = if (results?.values == null)
-                    emptyList()
-                else
-                    results.values as List<AppInfo>
+                filteredDataList = (results?.values as? List<AppInfo>) ?: emptyList()
                 notifyDataSetChanged()
             }
         }

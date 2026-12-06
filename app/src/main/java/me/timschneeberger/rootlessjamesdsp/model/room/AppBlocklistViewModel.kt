@@ -18,6 +18,10 @@ class AppBlocklistViewModel(private val repository: AppBlocklistRepository) : Vi
         repository.insert(app)
     }
 
+    fun insertAll(apps: List<BlockedApp>) = viewModelScope.launch {
+        repository.insertAll(apps)
+    }
+
     /**
      * Launching a new coroutine to remove data in a non-blocking way
      */

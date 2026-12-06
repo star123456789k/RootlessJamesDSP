@@ -10,17 +10,24 @@ import androidx.core.content.getSystemService
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
+import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
+import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.isRoot
 import me.timschneeberger.rootlessjamesdsp.utils.sdkAbove
+import org.koin.android.ext.android.inject
 import timber.log.Timber
 
 /**
  * Helper activity to launch the rootless foreground service
- * from the TileService
+ * from the TileService or resume capture when an active profile connects
  */
 class EngineLauncherActivity : BaseActivity() {
     private lateinit var capturePermissionLauncher: ActivityResultLauncher<Intent>
+    private val routingObserver: RoutingObserver by inject()
+    private val activeProfileManager: ActiveProfileManager by inject()
 
     override val disableAppTheme: Boolean = true
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,7 +43,11 @@ class EngineLauncherActivity : BaseActivity() {
         sdkAbove(Build.VERSION_CODES.Q) {
             val directMode = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull() == 2
             val privilegedLoopback = prefsApp.get<Boolean>(R.string.key_privileged_loopback)
-            if (directMode || privilegedLoopback) {
+            val forceCaptureRequest = intent.getBooleanExtra(EXTRA_FORCE_CAPTURE_REQUEST, false)
+            val currentDevice = routingObserver.refreshCurrentDevice()
+            val shouldCaptureNow = activeProfileManager.shouldBeActiveForDevice(currentDevice)
+
+            if (directMode || privilegedLoopback || (!forceCaptureRequest && !shouldCaptureNow)) {
                 RootlessAudioProcessorService.start(this, null)
                 finish()
                 return
@@ -61,13 +72,31 @@ class EngineLauncherActivity : BaseActivity() {
                     Timber.d("Using new projection token to start service")
 
                     RootlessAudioProcessorService.start(this, result.data)
+                } else {
+                    Timber.w("Screen capture permission denied or cancelled")
+                    sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
                 }
                 finish()
             }
 
-            getSystemService<MediaProjectionManager>()
-                ?.createScreenCaptureIntent()
-                ?.let(capturePermissionLauncher::launch)
+            try {
+                val captureIntent = getSystemService<MediaProjectionManager>()
+                    ?.createScreenCaptureIntent()
+                if (captureIntent != null) {
+                    capturePermissionLauncher.launch(captureIntent)
+                } else {
+                    sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
+                    finish()
+                }
+            } catch (ex: Exception) {
+                Timber.e(ex, "Failed to launch screen capture intent")
+                sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
+                finish()
+            }
         }
+    }
+
+    companion object {
+        const val EXTRA_FORCE_CAPTURE_REQUEST = "force_capture_request"
     }
 }

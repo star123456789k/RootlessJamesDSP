@@ -60,8 +60,10 @@ import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.service.BaseAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.service.RootlessAudioProcessorService
+import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.Result
+import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.SdkCheck
 import me.timschneeberger.rootlessjamesdsp.utils.notifications.ServiceNotificationHelper
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.AssetManagerExtensions.installPrivateAssets
@@ -108,6 +110,8 @@ class MainActivity : BaseActivity() {
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
     private val updateManager: UpdateManager by inject()
     private val presetOverlayManager: me.timschneeberger.rootlessjamesdsp.utils.PresetOverlayManager by inject()
+    private val routingObserver: RoutingObserver by inject()
+    private val activeProfileManager: ActiveProfileManager by inject()
 
     private var processorService: BaseAudioProcessorService? = null
     private var processorServiceBound: Boolean = false
@@ -496,7 +500,7 @@ class MainActivity : BaseActivity() {
         prefsVar.set(R.string.key_is_activity_active, true)
 
         if(isRootless())
-            binding.powerToggle.isToggled = processorService != null
+            binding.powerToggle.isToggled = processorService != null || BaseAudioProcessorService.activeServices > 0
 
         // Проверка SYSTEM_ALERT_WINDOW для overlay-диалога выбора пресета
         // при каждом возврате в приложение — пользователь мог отозвать разрешение.
@@ -670,11 +674,13 @@ class MainActivity : BaseActivity() {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     fun requestCapturePermission() {
-        // Direct Mode and Shizuku loopback do not use MediaProjection.
+        // Direct Mode, Shizuku loopback, and profile-standby do not acquire MediaProjection.
         val currentMode = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull()
         val isDirectMode = currentMode == 2 // ProcessingMode.DIRECT.value
         val privilegedLoopback = prefsApp.get<Boolean>(R.string.key_privileged_loopback)
-        if(isDirectMode || privilegedLoopback) {
+        val activeDevice = routingObserver.refreshCurrentDevice()
+        val shouldCaptureNow = activeProfileManager.shouldBeActiveForDevice(activeDevice)
+        if(isDirectMode || privilegedLoopback || !shouldCaptureNow) {
             binding.powerToggle.isToggled = true
             RootlessAudioProcessorService.start(this, null)
             return
