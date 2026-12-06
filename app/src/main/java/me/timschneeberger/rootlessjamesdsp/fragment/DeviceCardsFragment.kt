@@ -1,18 +1,22 @@
 package me.timschneeberger.rootlessjamesdsp.fragment
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.activity.ActiveProfilesActivity
 import me.timschneeberger.rootlessjamesdsp.adapter.DeviceCardAdapter
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentDeviceCardsBinding
 import me.timschneeberger.rootlessjamesdsp.model.DeviceCard
 import me.timschneeberger.rootlessjamesdsp.utils.DevicePresetManager
 import me.timschneeberger.rootlessjamesdsp.utils.PresetOverlayManager
 import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
+import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import org.koin.android.ext.android.inject
 import timber.log.Timber
 
@@ -59,6 +63,11 @@ class DeviceCardsFragment : Fragment(), RoutingObserver.RoutingChangedCallback {
         // «задвоение» заголовка «Другие устройства» при одновременном
         // добавлении/удалении нескольких элементов с анимацией.
         binding.devicesRecycler.itemAnimator = null
+
+        binding.btnActiveProfiles.isVisible = isRootless()
+        binding.btnActiveProfiles.setOnClickListener {
+            startActivity(Intent(requireContext(), ActiveProfilesActivity::class.java))
+        }
 
         routingObserver.registerOnRoutingChangeListener(this)
 

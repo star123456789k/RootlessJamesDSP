@@ -30,6 +30,7 @@ import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistRepository
 import me.timschneeberger.rootlessjamesdsp.service.RootAudioProcessorService
 import me.timschneeberger.rootlessjamesdsp.session.dump.DumpManager
 import me.timschneeberger.rootlessjamesdsp.session.root.RootSessionDatabase
+import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.ProfileManager
 import me.timschneeberger.rootlessjamesdsp.utils.DevicePresetManager
@@ -188,6 +189,7 @@ open class MainApplication : Application(), SharedPreferences.OnSharedPreference
             single { Preferences(androidContext()).App() }
             single { Preferences(androidContext()).Var() }
             single { DevicePresetManager() }
+            single { ActiveProfileManager() }
             single { PresetOverlayManager() }
         }
 

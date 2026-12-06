@@ -240,9 +240,15 @@ class MainActivity : BaseActivity() {
 
         if(isPlugin() || (isRoot() && !app.isEnhancedProcessing))
             binding.bar.menu.removeItem(R.id.action_blocklist)
+        if(!isRootless())
+            binding.bar.menu.removeItem(R.id.action_active_profiles)
 
         binding.bar.setOnMenuItemClickListener { arg0 ->
             when (arg0.itemId) {
+                R.id.action_active_profiles -> {
+                    startActivity(Intent(this, ActiveProfilesActivity::class.java))
+                    true
+                }
                 R.id.action_blocklist -> {
                     if(!app.isEnhancedProcessing && isRoot()) {
                         showAlert(

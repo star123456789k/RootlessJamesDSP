@@ -1211,4 +1211,24 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="privileged_loopback_summary">Capture the media mix through a Shizuku AudioPolicy loopback instead of MediaProjection. Removes the loud-start burst in Shorts/Reels feeds entirely. Requires a running Shizuku and Android 13+.</string>
     <string name="notification_loopback_active">Privileged loopback capture</string>
     <string name="privileged_loopback_start_failed">Privileged loopback failed to start. Check that Shizuku is running and authorized.</string>
+
+    <!-- Active output profiles auto On/Off -->
+    <string name="title_activity_active_profiles">Active profiles</string>
+    <string name="action_active_profiles">Active profiles</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="active_profiles_filter_title">Only run on selected profiles</string>
+    <string name="active_profiles_filter_summary">Audio processing turns ON only when one of the selected output profiles is active, and turns OFF automatically on all other outputs (including built-in speaker).</string>
+    <string name="active_profiles_hint">Select the output profiles that should turn JamesDSP ON. Newly connected earphones, USB DACs, or Bluetooth devices appear here automatically.</string>
+    <string name="active_profiles_current_on">Current output: %1$s • ON</string>
+    <string name="active_profiles_current_off">Current output: %1$s • OFF (not selected)</string>
+    <string name="active_profiles_current_all">Current output: %1$s • ON (all devices)</string>
+    <string name="active_profiles_current_unknown">Unknown device</string>
+    <string name="active_profiles_badge_active">Active</string>
+    <string name="active_profiles_badge_connected">Connected</string>
+    <string name="active_profiles_badge_saved">Saved profile</string>
+    <string name="active_profiles_empty">No audio output profiles detected yet. Connect earphones, a USB DAC, or Bluetooth audio and tap refresh.</string>
+    <string name="active_profiles_settings_summary_enabled">%1$d profile(s) selected — ON only for selected profiles</string>
+    <string name="active_profiles_settings_summary_empty">No profiles selected — currently OFF for all outputs</string>
+    <string name="active_profiles_settings_summary_disabled">Disabled — ON for all output devices</string>
+    <string name="notification_profile_paused">Paused (%1$s)</string>
 </resources>

@@ -12,6 +12,11 @@
             app:iconSpaceReserved="false" />
 
         <Preference
+            android:key="@string/key_device_profiles_active_filter"
+            android:title="@string/action_active_profiles"
+            app:iconSpaceReserved="false" />
+
+        <Preference
             android:key="@string/key_device_profiles_info"
             android:title="@string/profiles_info_title"
             android:summary="@string/profiles_info"

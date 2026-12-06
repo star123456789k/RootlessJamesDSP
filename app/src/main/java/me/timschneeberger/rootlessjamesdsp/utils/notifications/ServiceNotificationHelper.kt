@@ -75,6 +75,20 @@ object ServiceNotificationHelper: KoinComponent {
             )
     }
 
+    fun pushProfilePausedNotification(context: Context, deviceName: String?) {
+        val label = deviceName?.takeIf { it.isNotBlank() }
+            ?: context.getString(R.string.active_profiles_current_unknown)
+        context.getSystemService<NotificationManager>()
+            ?.notify(
+                Notifications.ID_SERVICE_STATUS,
+                createServiceNotification(
+                    context,
+                    context.getString(R.string.notification_processing_disabled_title),
+                    context.getString(R.string.notification_profile_paused, label),
+                ),
+            )
+    }
+
     fun pushServiceNotificationLegacy(context: Context) {
         context.getSystemService<NotificationManager>()
             ?.notify(Notifications.ID_SERVICE_STATUS, createServiceNotificationLegacy(context))

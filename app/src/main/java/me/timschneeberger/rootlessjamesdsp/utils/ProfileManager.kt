@@ -72,14 +72,15 @@ class ProfileManager : BroadcastReceiver(), RoutingObserver.RoutingChangedCallba
     }
 
     override fun onRoutingDeviceChanged(device: RoutingObserver.Device?) {
-        if(!prefs.get<Boolean>(R.string.key_device_profiles_enable))
-            return
-
         Timber.d("onRoutingDeviceChanged: $device")
         device ?: return
 
-        // Регистрируем устройство в постоянном хранилище
+        // Always remember seen output devices so they appear in the Active Profiles selector
+        // even when per-device EQ profile rotation is disabled.
         devicePresetManager.registerDevice(device)
+
+        if(!prefs.get<Boolean>(R.string.key_device_profiles_enable))
+            return
 
         // Обработка пресета только при реальной смене устройства.
         // rotate() делает early return если id тот же — значит событие ложное

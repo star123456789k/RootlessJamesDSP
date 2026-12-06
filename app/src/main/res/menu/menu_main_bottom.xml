@@ -3,6 +3,14 @@
     xmlns:tools="http://schemas.android.com/tools"
     tools:context="me.timschneebrger.rootlessjamesdsp.activity.MainActivity">
     <item
+        android:id="@+id/action_active_profiles"
+        android:orderInCategory="90"
+        android:title="@string/action_active_profiles"
+        android:iconTint="?attr/actionMenuTextColor"
+        android:icon="@drawable/ic_twotone_cable_24dp"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/action_presets"
         android:orderInCategory="100"
         android:title="@string/action_presets"

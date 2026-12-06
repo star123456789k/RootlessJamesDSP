@@ -69,7 +69,9 @@ import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_HARD_R
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_RELOAD_LIVEPROG
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_SOFT_REBOOT_CORE
 import me.timschneeberger.rootlessjamesdsp.utils.ActivePlaybackSampleRateDetector
+import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
 import me.timschneeberger.rootlessjamesdsp.utils.AudioSampleRateDetector
+import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.UsbHardwareSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getParcelableAs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
@@ -96,13 +98,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     private val sampleRatePlaybackCallback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            if (isServiceStarted && !isServiceDisposing && !AndroidEq.isEnabled && !usbHardwareRateReconfigurationPending) {
-                val externalActive = hasActiveExternalMediaOutput()
-                if (!externalActive && !isPausedForBuiltinSpeaker) {
-                    pauseCaptureForBuiltinSpeaker()
+            if (isServiceStarted && !isServiceDisposing && !usbHardwareRateReconfigurationPending) {
+                val currentDevice = routingObserver.refreshCurrentDevice()
+                val allowed = shouldCaptureForDevice(currentDevice)
+                if (!allowed && !isPausedForProfile) {
+                    pauseCaptureForProfile(currentDevice)
                     return
-                } else if (externalActive && isPausedForBuiltinSpeaker) {
-                    resumeCaptureFromBuiltinSpeaker()
+                } else if (allowed && isPausedForProfile) {
+                    resumeCaptureForProfile()
                     return
                 }
             }
@@ -187,15 +190,32 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         usbRouteChangedPending = false
         handleOutputRouteChanged(usbChanged)
     }
-    private val pendingSpeakerPauseStopRetry: Runnable = object : Runnable {
+    private val pendingProfilePauseStopRetry: Runnable = object : Runnable {
         override fun run() {
-            if (isServiceDisposing || !isPausedForBuiltinSpeaker) return
+            if (isServiceDisposing || !isPausedForProfile) return
             if (stopRecording()) {
                 isProcessorDisposing = false
-                Timber.i("Built-in speaker pause: delayed capture thread stop completed")
+                Timber.i("Profile pause: delayed capture thread stop completed")
             } else {
-                Timber.w("Built-in speaker pause: capture thread still stopping; retrying")
-                mainHandler.postDelayed(this, SPEAKER_PAUSE_STOP_RETRY_MS)
+                Timber.w("Profile pause: capture thread still stopping; retrying")
+                mainHandler.postDelayed(this, PROFILE_PAUSE_STOP_RETRY_MS)
+            }
+        }
+    }
+    private val routingChangedCallback = object : RoutingObserver.RoutingChangedCallback {
+        override fun onRoutingDeviceChanged(device: RoutingObserver.Device?) {
+            if (!isServiceStarted || isServiceDisposing) return
+            mainHandler.removeCallbacks(outputRouteUpdateRunnable)
+            if (!shouldCaptureForDevice(device)) {
+                usbRouteChangedPending = false
+                pauseCaptureForProfile(device)
+            } else {
+                val delayMs = if (usbRouteChangedPending || device?.group == RoutingObserver.DeviceGroup.USB) {
+                    USB_ROUTE_SETTLE_DELAY_MS
+                } else {
+                    OUTPUT_ROUTE_SETTLE_DELAY_MS
+                }
+                mainHandler.postDelayed(outputRouteUpdateRunnable, delayMs)
             }
         }
     }
@@ -207,6 +227,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             if (addedDevices.any { it.isSink && isUsbAudioDevice(it) }) {
                 usbRouteChangedPending = true
             }
+            routingObserver.refreshCurrentDevice()
             mainHandler.removeCallbacks(outputRouteUpdateRunnable)
             // USB profiles are populated asynchronously after the device-added callback;
             // brief settle delay also coalesces rapid route switches on BT/wired outputs.
@@ -222,10 +243,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 activeUsbHardwareSampleRate = 0
                 usbRouteChangedPending = true
             }
+            val currentDevice = routingObserver.refreshCurrentDevice()
             mainHandler.removeCallbacks(outputRouteUpdateRunnable)
-            if (!AndroidEq.isEnabled && !hasActiveExternalMediaOutput()) {
+            if (!shouldCaptureForDevice(currentDevice)) {
                 usbRouteChangedPending = false
-                pauseCaptureForBuiltinSpeaker()
+                pauseCaptureForProfile(currentDevice)
             } else {
                 mainHandler.post(outputRouteUpdateRunnable)
             }
@@ -244,7 +266,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var recorderThread: Thread? = null
     private var isServiceStarted = false
     @Volatile
-    private var isPausedForBuiltinSpeaker = false
+    private var isPausedForProfile = false
     private var usbRouteChangedPending = false
 
     // BUG-02: per-run cancellation token. Каждый запуск capture-потока получает
@@ -312,6 +334,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Shared preferences
     private val preferences: Preferences.App by inject()
     private val preferencesVar: Preferences.Var by inject()
+    private val routingObserver: RoutingObserver by inject()
+    private val activeProfileManager: ActiveProfileManager by inject()
 
     // Room databases
     private val applicationScope = CoroutineScope(SupervisorJob())
@@ -358,6 +382,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             Handler(Looper.getMainLooper()),
         )
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        routingObserver.registerOnRoutingChangeListener(routingChangedCallback)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             registerPreferredMixerAttributesListener()
         }
@@ -370,6 +395,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         filter.addAction(ACTION_SERVICE_HARD_REBOOT_CORE)
         filter.addAction(ACTION_SERVICE_SOFT_REBOOT_CORE)
         filter.addAction(Constants.ACTION_SQUIG_PEQ_CHANGED)
+        filter.addAction(Constants.ACTION_ACTIVE_PROFILES_CHANGED)
         filter.addAction(me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.ACTION_VOLUME_CHANGED)
         registerLocalReceiver(broadcastReceiver, filter)
 
@@ -428,7 +454,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
         }
 
-        if (isRunning || isPausedForBuiltinSpeaker) {
+        if (isRunning || isPausedForProfile) {
             return START_NOT_STICKY
         }
 
@@ -477,9 +503,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     override fun onDestroy() {
         isServiceDisposing = true
         isServiceStarted = false
-        isPausedForBuiltinSpeaker = false
+        isPausedForProfile = false
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
-        mainHandler.removeCallbacks(pendingSpeakerPauseStopRetry)
+        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
 
         // Сервис уничтожен — DSP больше не обрабатывает звук
         preferences.set(R.string.key_powered_on, false)
@@ -525,8 +551,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         blockedApps.removeObserver(blockedAppObserver)
         audioManager.unregisterAudioPlaybackCallback(sampleRatePlaybackCallback)
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+        routingObserver.unregisterOnRoutingChangeListener(routingChangedCallback)
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
-        mainHandler.removeCallbacks(pendingSpeakerPauseStopRetry)
+        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             unregisterPreferredMixerAttributesListener()
         }
@@ -607,6 +634,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
                 ACTION_SERVICE_HARD_REBOOT_CORE -> restartRecording()
                 ACTION_SERVICE_SOFT_REBOOT_CORE -> requestAudioRecordRecreation()
+                Constants.ACTION_ACTIVE_PROFILES_CHANGED -> {
+                    if (isServiceStarted && !isServiceDisposing) {
+                        mainHandler.removeCallbacks(outputRouteUpdateRunnable)
+                        handleOutputRouteChanged(usbChanged = false)
+                    }
+                }
                 me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.ACTION_VOLUME_CHANGED -> {
                     smoothVolumeDb = intent.getDoubleExtra(
                         me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.EXTRA_VOLUME_DB, 0.0
@@ -622,7 +655,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Session loss listener
     private val onSessionLossListener = object: RootlessSessionDatabase.OnSessionLossListener {
         override fun onSessionLost(sid: Int) {
-            if (isPausedForBuiltinSpeaker || isServiceDisposing) return
+            if (isPausedForProfile || isServiceDisposing) return
             // Push notification if enabled
             if(!preferences.get<Boolean>(R.string.key_session_loss_ignore)) {
                 // Check if retry count exceeded
@@ -657,17 +690,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
             notificationSessions = sessionList.values.toTypedArray()
 
-            ServiceNotificationHelper.pushServiceNotification(
-                this@RootlessAudioProcessorService,
-                notificationSessions
-            )
+            if (!isPausedForProfile) {
+                ServiceNotificationHelper.pushServiceNotification(
+                    this@RootlessAudioProcessorService,
+                    notificationSessions
+                )
+            }
         }
     }
 
     // App problem listener
     private val onAppProblemListener = object : RootlessSessionDatabase.OnAppProblemListener {
         override fun onAppProblemDetected(uid: Int) {
-            if (isPausedForBuiltinSpeaker || isServiceDisposing) return
+            if (isPausedForProfile || isServiceDisposing) return
             // Push notification if enabled
             if(!preferences.get<Boolean>(R.string.key_session_app_problem_ignore)) {
                 // Request users attention
@@ -752,11 +787,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         // При смене режима меняется supportsParametricEqCascade() (Direct→false, остальные→true),
                         // поэтому engine.syncWithPreferences() обязателен для перенастройки PEQ/GEQ.
                         AndroidEq.configure(androidEqSettings(newMode))
-                        if (isRunning || isPausedForBuiltinSpeaker) {
-                            if (newMode == ProcessingMode.DIRECT) {
-                                isPausedForBuiltinSpeaker = false
-                                sessionManager?.setPaused(false)
-                            }
+                        if (isRunning || isPausedForProfile) {
                             restartRecording()
                             // Перенастраиваем engine: PEQ переключается между native cascade и GraphicEQ fallback
                             engine.syncWithPreferences()
@@ -803,6 +834,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 return
             }
         }
+        // Sanity check (only for capture-loop modes; loopback & Direct Mode do not require RECORD_AUDIO)
+        if (!AndroidEq.isEnabled && !loopbackCapture && !hasRecordPermission()) {
+            Timber.e("Record audio permission missing. Can't record")
+            stopSelf()
+            return
+        }
+
+        // Only run audio processing when the active output device matches a user-selected profile.
+        val currentDevice = routingObserver.refreshCurrentDevice()
+        if (!shouldCaptureForDevice(currentDevice)) {
+            pauseCaptureForProfile(currentDevice)
+            return
+        }
+        isPausedForProfile = false
+        sessionManager?.setPaused(false)
+
         // Direct Mode: capture loop не запускается.
         // AndroidEq создаёт DynamicsProcessing для каждой сессии приложения.
         // RECORD_AUDIO permission не требуется в Direct Mode.
@@ -818,6 +865,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             // Синхронизируем настройки: supportsParametricEqCascade() теперь false → PEQ через fallback
             engine.syncWithPreferences()
             sessionManager?.pollOnce(false)
+            ServiceNotificationHelper.pushServiceNotification(this, notificationSessions)
             synchronized(captureLock) {
                 if (recorderThread?.isAlive == true) {
                     Timber.e("Direct Mode: capture thread already running; ignoring start request")
@@ -839,21 +887,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
             return
         }
-
-        // Sanity check (only for capture-loop modes; loopback не требует RECORD_AUDIO)
-        if (!loopbackCapture && !hasRecordPermission()) {
-            Timber.e("Record audio permission missing. Can't record")
-            stopSelf()
-            return
-        }
-
-        // Auto-pause capture loop while active media output is only the built-in speaker.
-        if (!hasActiveExternalMediaOutput()) {
-            pauseCaptureForBuiltinSpeaker()
-            return
-        }
-        isPausedForBuiltinSpeaker = false
-        sessionManager?.setPaused(false)
 
         // Privileged loopback (Shizuku): Recording permission не нужна — sink
         // REMOTE_SUBMIX живёт в shell-процессе UserService. Формат фиксирован
@@ -1437,76 +1470,30 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             .build()
     }
 
-    private fun isBuiltinSpeakerDevice(device: AudioDeviceInfo): Boolean {
-        return device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
-            device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
-    }
-
-    private fun isExternalMediaOutputDevice(device: AudioDeviceInfo): Boolean {
-        return when (device.type) {
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_LINE_ANALOG,
-            AudioDeviceInfo.TYPE_LINE_DIGITAL,
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_HDMI,
-            AudioDeviceInfo.TYPE_HDMI_ARC,
-            AudioDeviceInfo.TYPE_USB_DEVICE,
-            AudioDeviceInfo.TYPE_USB_ACCESSORY,
-            AudioDeviceInfo.TYPE_DOCK,
-            AudioDeviceInfo.TYPE_AUX_LINE,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_HEARING_AID,
-            AudioDeviceInfo.TYPE_BLE_HEADSET,
-            AudioDeviceInfo.TYPE_BLE_SPEAKER,
-            AudioDeviceInfo.TYPE_HDMI_EARC,
-            AudioDeviceInfo.TYPE_BLE_BROADCAST,
-            AudioDeviceInfo.TYPE_DOCK_ANALOG -> true
-            else -> false
-        }
-    }
-
-    private fun hasActiveExternalMediaOutput(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val routedDevices = try {
-                audioManager.getAudioDevicesForAttributes(buildMediaAudioAttributes())
-            } catch (ex: RuntimeException) {
-                Timber.w(ex, "Failed to query active media output devices; falling back to getDevices")
-                emptyList()
-            }
-            val physicalRouted = routedDevices.filter {
-                it.isSink && it.type != AudioDeviceInfo.TYPE_REMOTE_SUBMIX
-            }
-            if (physicalRouted.isNotEmpty()) {
-                if (physicalRouted.any(::isExternalMediaOutputDevice)) {
-                    return true
-                }
-                if (physicalRouted.all(::isBuiltinSpeakerDevice)) {
-                    return false
-                }
-            }
-        }
-
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .any { it.isSink && isExternalMediaOutputDevice(it) }
+    private fun shouldCaptureForDevice(device: RoutingObserver.Device?): Boolean {
+        val allowed = activeProfileManager.shouldBeActiveForDevice(device)
+        Timber.d(
+            "ActiveProfile check: device=${device?.id} (${device?.name}), " +
+                "filterEnabled=${activeProfileManager.isFilterEnabled()}, allowed=$allowed"
+        )
+        return allowed
     }
 
     private fun handleOutputRouteChanged(usbChanged: Boolean) {
         if (!isServiceStarted || isServiceDisposing) return
 
-        if (!AndroidEq.isEnabled) {
-            val externalActive = hasActiveExternalMediaOutput()
-            if (!externalActive) {
-                pauseCaptureForBuiltinSpeaker()
-                return
-            }
-            if (isPausedForBuiltinSpeaker) {
-                resumeCaptureFromBuiltinSpeaker()
-                return
-            }
+        val currentDevice = routingObserver.refreshCurrentDevice()
+        val allowed = shouldCaptureForDevice(currentDevice)
+        if (!allowed) {
+            pauseCaptureForProfile(currentDevice)
+            return
+        }
+        if (isPausedForProfile) {
+            resumeCaptureForProfile()
+            return
         }
 
-        if (usbChanged && isRunning && !isProcessorDisposing) {
+        if (usbChanged && !AndroidEq.isEnabled && isRunning && !isProcessorDisposing) {
             if (isUsbOutputConnected() && followUsbHardwareRate()) {
                 Timber.i("USB audio route changed; detecting physical hardware rate")
                 scheduleUsbHardwareRateReconfiguration()
@@ -1517,23 +1504,23 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private fun pauseCaptureForBuiltinSpeaker() {
-        if (isServiceDisposing || AndroidEq.isEnabled) return
+    private fun pauseCaptureForProfile(device: RoutingObserver.Device?) {
+        if (isServiceDisposing) return
         val wasRunning = isRunning
-        val alreadyPaused = isPausedForBuiltinSpeaker
-        isPausedForBuiltinSpeaker = true
-        mainHandler.removeCallbacks(pendingSpeakerPauseStopRetry)
+        val alreadyPaused = isPausedForProfile
+        isPausedForProfile = true
+        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
 
         if (wasRunning) {
-            Timber.i("Only built-in speaker active; stopping audio capture loop")
+            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; stopping audio processing")
             if (stopRecording()) {
                 isProcessorDisposing = false
             } else {
-                Timber.w("Built-in speaker pause: capture thread did not stop in 500ms; scheduling retry")
-                mainHandler.postDelayed(pendingSpeakerPauseStopRetry, SPEAKER_PAUSE_STOP_RETRY_MS)
+                Timber.w("Profile pause: capture thread did not stop in 500ms; scheduling retry")
+                mainHandler.postDelayed(pendingProfilePauseStopRetry, PROFILE_PAUSE_STOP_RETRY_MS)
             }
         } else if (!alreadyPaused) {
-            Timber.i("Only built-in speaker active; audio capture loop paused until external output connects")
+            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; paused until a selected profile connects")
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -1541,26 +1528,26 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
         sessionManager?.setPaused(true)
         notificationSessions = emptyArray()
-        ServiceNotificationHelper.pushServiceNotification(this, emptyArray())
+        ServiceNotificationHelper.pushProfilePausedNotification(this, device?.name)
     }
 
-    private fun resumeCaptureFromBuiltinSpeaker() {
-        if (isServiceDisposing || !isServiceStarted || AndroidEq.isEnabled) return
-        if (!isPausedForBuiltinSpeaker) return
+    private fun resumeCaptureForProfile() {
+        if (isServiceDisposing || !isServiceStarted) return
+        if (!isPausedForProfile) return
 
-        mainHandler.removeCallbacks(pendingSpeakerPauseStopRetry)
+        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
         // Guard against duplicate capture threads (BUG-02) if previous thread is still exiting
         if (isRunning) {
             if (!stopRecording()) {
-                Timber.w("External output connected while previous capture thread is still stopping; retrying resume")
+                Timber.w("Selected output profile active while previous capture thread is still stopping; retrying resume")
                 mainHandler.removeCallbacks(outputRouteUpdateRunnable)
                 mainHandler.postDelayed(outputRouteUpdateRunnable, OUTPUT_ROUTE_SETTLE_DELAY_MS)
                 return
             }
         }
 
-        Timber.i("External audio output connected; resuming audio capture loop")
-        isPausedForBuiltinSpeaker = false
+        Timber.i("Selected output profile active; resuming audio processing")
+        isPausedForProfile = false
         isProcessorDisposing = false
         recreateRecorderRequested = false
         sessionManager?.setPaused(false)
@@ -2044,7 +2031,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         private const val OUTPUT_ROUTE_SETTLE_DELAY_MS = 250L
-        private const val SPEAKER_PAUSE_STOP_RETRY_MS = 200L
+        private const val PROFILE_PAUSE_STOP_RETRY_MS = 200L
         private const val USB_ROUTE_SETTLE_DELAY_MS = 750L
         private const val USB_HARDWARE_RATE_SETTLE_DELAY_MS = 500L
         private const val CONTENT_RATE_SETTLE_DELAY_MS = 700L
