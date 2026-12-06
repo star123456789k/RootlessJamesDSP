@@ -20,6 +20,7 @@ import androidx.core.content.getSystemService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -136,7 +137,9 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
 
     // Preferences
     private val preferencesListener: SharedPreferences.OnSharedPreferenceChangeListener
-    private val preferences: Preferences.App by inject()
+    protected val preferences: Preferences.App by inject()
+
+    protected open fun prepareSupplementalDump(sessionDump: ISessionInfoDump?) {}
 
     protected abstract fun handleSessionDump(sessionDump: ISessionInfoDump?)
 
@@ -182,6 +185,11 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
     open fun destroy()
     {
         Timber.d("Destroying SessionDumpManager")
+
+        continuousPollingJob?.cancel()
+        captureGapPollJob?.cancel()
+        pollingScope.cancel()
+        preferences.unregisterOnSharedPreferenceChangeListener(preferencesListener)
 
         dumpManager.unregisterOnDumpMethodChangeListener(this)
 
@@ -271,7 +279,11 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
                 // не задерживаем на нём Main; создание эффектов (handleSessionDump)
                 // остаётся на Looper-потоке
                 val t0 = android.os.SystemClock.elapsedRealtime()
-                val dump = withContext(Dispatchers.Default) { dumpManager.dumpSessions() }
+                val dump = withContext(Dispatchers.Default) {
+                    val primary = dumpManager.dumpSessions()
+                    prepareSupplementalDump(primary)
+                    primary
+                }
                 if (sessionPaused) return
                 Timber.i("[SPL] poll: dump ${android.os.SystemClock.elapsedRealtime() - t0}ms, sessions=${dump?.sessions?.size ?: -1}")
                 handleSessionDump(dump)

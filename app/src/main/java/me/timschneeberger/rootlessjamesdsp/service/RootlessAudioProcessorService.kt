@@ -28,6 +28,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -161,6 +162,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         }
                     }
                 }
+                return
+            }
+
+            // On Bluetooth (A2DP/BLE), Android routes through a fixed BT HAL sample rate.
+            // Skip content sample-rate dumpsys + pipeline restarts to avoid dropouts on app switches.
+            if (isBluetoothOutputActive()) {
                 return
             }
 
@@ -303,6 +310,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // write()/Future.get() его не прерывают). captureLock охраняет ссылку потока.
     private val captureGeneration = AtomicLong(0)
     private val captureLock = Any()
+    private val wakeLockGuard = Any()
+    private var captureWakeLock: PowerManager.WakeLock? = null
 
     // Текущие ресурсы capture-потока: нужны stopRecording(), чтобы снять
     // блокирующие IO-вызовы до join (иначе поток не завершится за timeout)
@@ -634,6 +643,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         loopbackClient?.stop()
         loopbackClient = null
         stopRecording()
+        releaseCaptureWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             clearPreferredUsbMixer()
         }
@@ -882,6 +892,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 excludeRestrictedSessions = preferences.get<Boolean>(R.string.key_session_exclude_restricted)
                 Timber.d("Exclude restricted set to $excludeRestrictedSessions")
 
+                if (excludeRestrictedSessions) {
+                    sessionManager?.pollOnce(false)
+                }
                 requestAudioRecordRecreation()
             }
             getString(R.string.key_privileged_loopback) -> {
@@ -1078,20 +1091,28 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val encodingFormat = requestedEncodingFormat
         val encoding = requestedEncoding
         val bufferSize = preferences.get<Float>(R.string.key_audioformat_buffersize).toInt()
-        val bufferSizeBytes = when (encoding) {
-            AudioEncoding.PcmFloat -> bufferSize * Float.SIZE_BYTES
-            else -> bufferSize * Short.SIZE_BYTES
-        }
 
         // Low-latency tuning (PEQHUB approach: persistence + debug override)
         val tuning = LatencyTuning.load(this, processingMode.isLowLatency())
         // Privileged capture already arrives in exact 20 ms blocks. Preserve that cadence
-        // instead of aggregating it into the user buffer size (5632 frames = 117 ms on
-        // this device): the AudioTrack may hold only 3844 frames, so every large block
-        // starved the mixer and produced audible underruns in every DSP effect.
-        val readFrames = if (loopbackCapture) LoopbackCaptureUserService.PCM_BLOCK_FRAMES
-            else if (tuning.readFrames > 0) tuning.readFrames else bufferSize
+        // so the shell pipe never starves. In MediaProjection modes, favor larger read blocks
+        // (>= 2048 frames when configured) to reduce wakeups and scheduling jitter on Bluetooth.
+        val readFrames = if (loopbackCapture) {
+            LoopbackCaptureUserService.PCM_BLOCK_FRAMES
+        } else {
+            val desiredFrames = if (tuning.readFrames > 0) {
+                maxOf(tuning.readFrames, bufferSize)
+            } else {
+                bufferSize
+            }
+            desiredFrames.coerceIn(MIN_CAPTURE_READ_FRAMES, MAX_CAPTURE_READ_FRAMES)
+        }
         val readSamples = readFrames * 2 // 2 канала
+        val requestedFrames = maxOf(bufferSize, readFrames)
+        val recordFrameSizeBytes = 2 * bytesPerSample(encodingFormat)
+        val outputFrameSizeBytes = outputFormat.channelCount * bytesPerSample(outputFormat.encoding)
+        val bufferSizeBytes = requestedFrames * recordFrameSizeBytes
+        val outputBufferSizeBytes = requestedFrames * outputFrameSizeBytes
 
         // Anti-stutter priority: QueueController frame dropping is disabled so audio
         // blocks are never discarded during CPU load or app switching.
@@ -1131,7 +1152,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
             track = buildAudioTrack(
                 outputFormat,
-                bufferSize * bytesPerSample(outputFormat.encoding),
+                outputBufferSizeBytes,
             )
             activeAudioTrack = track
             activeAudioRecord = recorder
@@ -1194,6 +1215,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 val shortOutBuffer = ShortArray(readSamples)
                 val packedOutputBuffer = ByteBuffer
                     .allocateDirect(readSamples * Int.SIZE_BYTES)
+                    .order(ByteOrder.nativeOrder())
+
+                // Pre-allocated silence chunks for ~100ms AudioTrack pre-fill before play(),
+                // giving real buffered headroom against app-switch CPU/GC spikes with zero
+                // heap allocations inside the audio loop.
+                val prefillFrames = minOf(
+                    sampleRate / 10,
+                    (track.bufferSizeInFrames / 2).coerceAtLeast(0),
+                )
+                val prefillShortChunk = ShortArray(PREFILL_CHUNK_FRAMES * 2)
+                val prefillFloatChunk = FloatArray(PREFILL_CHUNK_FRAMES * 2)
+                val prefillPackedChunk = ByteBuffer
+                    .allocateDirect(PREFILL_CHUNK_FRAMES * 2 * Int.SIZE_BYTES)
                     .order(ByteOrder.nativeOrder())
 
                 // [SPL] Диагностика удара при переключении трека: capture снимает сигнал
@@ -1291,6 +1325,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                             // Recreate recorder with new AudioPlaybackRecordingConfiguration
                             recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
+                            activeAudioRecord = recorder
                             Timber.d("Recorder recreated")
                         }
                     }
@@ -1365,8 +1400,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 bufferGated = false
                                 Timber.i("Silence gate: audio resumed, output restarted instantly")
                             }
-                            // Resume track if suspended
+                            // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                prefillTrackSilence(
+                                    track,
+                                    outputFormat.encoding,
+                                    prefillFrames,
+                                    prefillShortChunk,
+                                    prefillFloatChunk,
+                                    prefillPackedChunk,
+                                )
                                 track.play()
                                 tracer.onTrackStarted()
                             }
@@ -1429,8 +1472,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 bufferGated = false
                                 Timber.i("Silence gate: audio resumed, output restarted instantly")
                             }
-                            // Resume track if suspended
+                            // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                prefillTrackSilence(
+                                    track,
+                                    outputFormat.encoding,
+                                    prefillFrames,
+                                    prefillShortChunk,
+                                    prefillFloatChunk,
+                                    prefillPackedChunk,
+                                )
                                 track.play()
                                 tracer.onTrackStarted()
                             }
@@ -1483,8 +1534,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 if (activeAudioRecord === recorder) activeAudioRecord = null
                 if (activeAudioTrack === track) activeAudioTrack = null
                 ownLoopbackClient?.stop()
+                if (captureGeneration.get() == runGeneration) {
+                    releaseCaptureWakeLock()
+                }
             }
         }
+        acquireCaptureWakeLock()
         synchronized(captureLock) {
             recorderThread = captureThread
             captureThread.start()
@@ -1499,11 +1554,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     fun stopRecording(): Boolean {
         val thread: Thread
         synchronized(captureLock) {
-            thread = recorderThread ?: return true
+            thread = recorderThread ?: run {
+                releaseCaptureWakeLock()
+                return true
+            }
             recorderThread = null
         }
         isProcessorDisposing = true
         captureGeneration.incrementAndGet()
+        releaseCaptureWakeLock()
 
         // read()/write()/Future.get() непрерываемы: interrupt() из них не выводит.
         // Остановка источников разблокирует поток, и он увидит смену generation.
@@ -1786,6 +1845,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Completely stop & release MediaProjection and downgrade FGS type to MEDIA_PLAYBACK
         // so Android removes the red status-bar screen-capture indicator while in standby.
+        releaseCaptureWakeLock()
         releaseMediaProjectionForStandby()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -1839,6 +1899,91 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         recreateRecorderRequested = false
         sessionManager?.setPaused(false)
         startRecording()
+    }
+
+    private fun acquireCaptureWakeLock() {
+        synchronized(wakeLockGuard) {
+            try {
+                val existing = captureWakeLock
+                if (existing?.isHeld == true) return
+                val pm = applicationContext.getSystemService<PowerManager>() ?: return
+                val wl = existing ?: pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "${BuildConfig.APPLICATION_ID}:AudioCapture",
+                ).apply {
+                    setReferenceCounted(false)
+                }
+                wl.acquire()
+                captureWakeLock = wl
+                Timber.d("Acquired PARTIAL_WAKE_LOCK for active audio capture")
+            } catch (ex: Exception) {
+                Timber.w(ex, "Failed to acquire capture WakeLock")
+            }
+        }
+    }
+
+    private fun releaseCaptureWakeLock() {
+        synchronized(wakeLockGuard) {
+            try {
+                val wl = captureWakeLock
+                if (wl?.isHeld == true) {
+                    wl.release()
+                    Timber.d("Released PARTIAL_WAKE_LOCK")
+                }
+            } catch (ex: Exception) {
+                Timber.w(ex, "Failed to release capture WakeLock")
+            }
+        }
+    }
+
+    private fun isBluetoothOutputActive(): Boolean {
+        return routingObserver.currentDevice?.group == RoutingObserver.DeviceGroup.BLUETOOTH
+    }
+
+    private fun prefillTrackSilence(
+        track: AudioTrack,
+        outputEncoding: Int,
+        targetFrames: Int,
+        shortSilence: ShortArray,
+        floatSilence: FloatArray,
+        packedSilence: ByteBuffer,
+    ) {
+        if (targetFrames <= 0 || track.state != AudioTrack.STATE_INITIALIZED) return
+        if (track.playState == AudioTrack.PLAYSTATE_STOPPED) {
+            runCatching { track.flush() }
+        }
+        var remainingFrames = targetFrames
+        while (remainingFrames > 0) {
+            val chunkFrames = minOf(remainingFrames, PREFILL_CHUNK_FRAMES)
+            val writtenFrames = when (outputEncoding) {
+                AudioFormat.ENCODING_PCM_16BIT -> {
+                    val res = track.write(shortSilence, 0, chunkFrames * 2, AudioTrack.WRITE_NON_BLOCKING)
+                    if (res > 0) res / 2 else res
+                }
+                AudioFormat.ENCODING_PCM_FLOAT -> {
+                    val res = track.write(floatSilence, 0, chunkFrames * 2, AudioTrack.WRITE_NON_BLOCKING)
+                    if (res > 0) res / 2 else res
+                }
+                AudioFormat.ENCODING_PCM_24BIT_PACKED,
+                AudioFormat.ENCODING_PCM_32BIT -> {
+                    val frameBytes = 2 * bytesPerSample(outputEncoding)
+                    val byteCount = chunkFrames * frameBytes
+                    packedSilence.position(0)
+                    packedSilence.limit(byteCount)
+                    val res = track.write(packedSilence, byteCount, AudioTrack.WRITE_NON_BLOCKING)
+                    if (res > 0) res / frameBytes else res
+                }
+                else -> 0
+            }
+            if (writtenFrames <= 0) break
+            remainingFrames -= writtenFrames
+        }
+    }
+
+    private fun alignToFrameSize(sizeBytes: Int, frameSizeInBytes: Int): Int {
+        val safeSize = sizeBytes.coerceAtLeast(frameSizeInBytes)
+        val remainder = safeSize % frameSizeInBytes
+        return if (remainder == 0) safeSize else safeSize + frameSizeInBytes - remainder
     }
 
     private fun isUsbAudioDevice(device: AudioDeviceInfo): Boolean {
@@ -2092,13 +2237,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             encoding,
         ).coerceAtLeast(0)
         // Prioritize glitch-free playback over minimum latency: allocate generous output
-        // buffer headroom, keep frame-size alignment, keep PERFORMANCE_MODE_NONE, and never
-        // shrink the playback buffer via setBufferSizeInFrames().
-        val capacityBufferSize = maxOf(requestedBufferSize * 3, minimumBufferSize * 4)
-        val bufferSize = capacityBufferSize.let { size ->
-            val remainder = size % frameSizeInBytes
-            if (remainder == 0) size else size + frameSizeInBytes - remainder
-        }
+        // buffer headroom (>= 240ms floor, capped safely at 500ms unless min*4 is larger),
+        // keep frame-size alignment, keep PERFORMANCE_MODE_NONE, and never shrink via setBufferSizeInFrames().
+        val minDurationBytes = (format.sampleRate * 6 / 25) * frameSizeInBytes // >= 240ms
+        val maxDurationBytes = maxOf((format.sampleRate / 2) * frameSizeInBytes, minimumBufferSize * 4) // <= 500ms
+        val capacityBufferSize = maxOf(
+            requestedBufferSize * 3,
+            minimumBufferSize * 4,
+            minDurationBytes,
+        ).coerceAtMost(maxDurationBytes)
+        val bufferSize = alignToFrameSize(capacityBufferSize, frameSizeInBytes)
 
         Timber.d("Using AudioTrack buffer size $bufferSize bytes (requested=$requestedBufferSize, min=$minimumBufferSize, frame=$frameSizeInBytes)")
 
@@ -2151,7 +2299,21 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioFormat.CHANNEL_IN_STEREO,
             encoding,
         ).coerceAtLeast(0)
-        val recordBufferSize = maxOf(bufferSizeBytes, minimumBufferSize)
+        val frameSizeInBytes = 2 * bytesPerSample(encoding)
+        val minDurationBytes = (sampleRate / 5) * frameSizeInBytes // >= 200ms input cushion
+        val maxDurationBytes = maxOf((sampleRate / 2) * frameSizeInBytes, minimumBufferSize * 4)
+        val targetRecordBufferSize = alignToFrameSize(
+            maxOf(bufferSizeBytes * 4, minimumBufferSize * 4, minDurationBytes).coerceAtMost(maxDurationBytes),
+            frameSizeInBytes,
+        )
+        val fallbackRecordBufferSize = alignToFrameSize(
+            maxOf(bufferSizeBytes * 2, minimumBufferSize * 2),
+            frameSizeInBytes,
+        )
+        val minimumRecordBufferSize = alignToFrameSize(
+            maxOf(bufferSizeBytes, minimumBufferSize),
+            frameSizeInBytes,
+        )
 
         // Переход DIRECT → capture-режим без повторной авторизации: projection нет,
         // и тихий NPE здесь ронял сервис без объяснений. Останавливаемся штатно
@@ -2223,11 +2385,28 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             Timber.d("buildAudioRecord: Excluded UIDs: ${excluded.joinToString("; ")}")
         }
 
-        return AudioRecord.Builder()
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(recordBufferSize)
-            .setAudioPlaybackCaptureConfig(configBuilder.build())
-            .build()
+        val captureConfig = configBuilder.build()
+        val candidateSizes = listOf(
+            targetRecordBufferSize,
+            fallbackRecordBufferSize,
+            minimumRecordBufferSize,
+        ).distinct()
+        var lastError: Exception? = null
+        for (candidateSize in candidateSizes) {
+            try {
+                val record = AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(candidateSize)
+                    .setAudioPlaybackCaptureConfig(captureConfig)
+                    .build()
+                Timber.d("Using AudioRecord buffer size $candidateSize bytes (requested=$bufferSizeBytes, min=$minimumBufferSize, frame=$frameSizeInBytes)")
+                return record
+            } catch (ex: Exception) {
+                Timber.w(ex, "AudioRecord.Builder failed with bufferSize=$candidateSize; trying smaller fallback")
+                lastError = ex
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to build AudioRecord")
     }
 
     // Determine HAL sampling rate
@@ -2247,6 +2426,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     Timber.i("Using detected physical USB sampling rate $hardwareRate")
                     return hardwareRate
                 }
+        }
+
+        if (isBluetoothOutputActive()) {
+            val btRate = AudioSampleRateDetector.getActiveOutputSampleRate(audioManager)
+            Timber.i("Using HAL sampling rate $btRate for Bluetooth output")
+            return btRate
         }
 
         activeContentSampleRate
@@ -2292,7 +2477,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // после нажатия) — слышимый провал звука после каждого resume. Ставка
         // контента не может измениться, пока ничего не играет: держим последнюю
         // известную до появления реально другого рейтинга
-        if (detectedRate == 0) return
+        if (detectedRate == 0 || isBluetoothOutputActive()) return
 
         if (activeContentSampleRate != detectedRate) {
             Timber.i(
@@ -2323,6 +2508,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private const val USB_ROUTE_SETTLE_DELAY_MS = 750L
         private const val USB_HARDWARE_RATE_SETTLE_DELAY_MS = 500L
         private const val CONTENT_RATE_SETTLE_DELAY_MS = 700L
+        private const val PREFILL_CHUNK_FRAMES = 480
+        private const val MIN_CAPTURE_READ_FRAMES = 960
+        private const val MAX_CAPTURE_READ_FRAMES = 4096
 
         const val SESSION_LOSS_MAX_RETRIES = 1
 

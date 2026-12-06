@@ -59,7 +59,7 @@ data class LatencyTuning(
         const val KEY_OVERRIDE = "override"
 
         val LOW_LATENCY = LatencyTuning(
-            readFrames = 960,
+            readFrames = 2048,
             trackBufferFrames = 0,
             lowLatencyTrack = false,
             urgentPriority = true,
