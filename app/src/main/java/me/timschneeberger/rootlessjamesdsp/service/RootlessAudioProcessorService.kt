@@ -204,12 +204,19 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         usbRouteChangedPending = false
         handleOutputRouteChanged(usbChanged)
     }
+    private var pendingProfilePauseDevice: RoutingObserver.Device? = null
     private val pendingProfilePauseStopRetry: Runnable = object : Runnable {
         override fun run() {
-            if (isServiceDisposing || !isPausedForProfile) return
+            if (isServiceDisposing || !isPausedForProfile) {
+                pendingProfilePauseDevice = null
+                return
+            }
             if (stopRecording()) {
                 isProcessorDisposing = false
-                Timber.i("Profile pause: delayed capture thread stop completed")
+                val standbyDevice = pendingProfilePauseDevice ?: routingObserver.currentDevice
+                pendingProfilePauseDevice = null
+                Timber.i("Profile pause: delayed capture thread stop completed; releasing MediaProjection for standby")
+                finalizeProfileStandby(standbyDevice)
             } else {
                 Timber.w("Profile pause: capture thread still stopping; retrying")
                 mainHandler.postDelayed(this, PROFILE_PAUSE_STOP_RETRY_MS)
@@ -343,7 +350,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var notificationSessions: Array<IEffectSession> = emptyArray()
 
     // Idle detection
+    @Volatile
     private var isProcessorIdle = false
+    @Volatile
     private var suspendOnIdle = false
 
     // Exclude restricted apps flag
@@ -538,6 +547,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     pauseCaptureForProfile(currentDevice)
                     return START_NOT_STICKY
                 }
+                mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+                pendingProfilePauseDevice = null
                 if (acquireMediaProjection(incomingProjectionData)) {
                     isPausedForProfile = false
                     isProcessorDisposing = false
@@ -624,6 +635,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         isReleasingProjection = true
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        pendingProfilePauseDevice = null
 
         // Сервис уничтожен — DSP больше не обрабатывает звук
         preferences.set(R.string.key_powered_on, false)
@@ -673,6 +685,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         routingObserver.unregisterOnRoutingChangeListener(routingChangedCallback)
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        pendingProfilePauseDevice = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             unregisterPreferredMixerAttributesListener()
         }
@@ -1291,6 +1304,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // suspend-on-idle opt-in.
                 var silenceGateSecs = 0.0
                 var bufferGated = false
+                var idleSuspended = false
                 fun updateSilenceGate(silentBuffer: Boolean, bufferSecs: Double): Boolean {
                     silenceGateSecs = if (silentBuffer) silenceGateSecs + bufferSecs else 0.0
                     return silenceGateSecs >= 20.0
@@ -1357,6 +1371,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         if(track.state == AudioTrack.STATE_INITIALIZED &&
                             track.playState != AudioTrack.PLAYSTATE_STOPPED)
                             track.stop()
+                        if (!idleSuspended) {
+                            idleSuspended = true
+                            releaseCaptureWakeLock()
+                            Timber.i("Idle suspend: capture paused and WakeLock released while no audio sessions are active")
+                        }
 
                         try {
                             Thread.sleep(50)
@@ -1365,6 +1384,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             break
                         }
                         continue
+                    }
+                    if (idleSuspended) {
+                        idleSuspended = false
+                        if (!bufferGated) {
+                            acquireCaptureWakeLockForGeneration(runGeneration)
+                            Timber.i("Idle suspend: audio session resumed, WakeLock re-acquired")
+                        }
                     }
 
                     // Resume recorder if suspended (capture keeps running even
@@ -1408,13 +1434,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
                                         track.stop()
-                                    Timber.i("Silence gate: DSP chain and output stopped after 20 s of digital silence")
+                                    releaseCaptureWakeLock()
+                                    Timber.i("Silence gate: DSP chain, output, and WakeLock stopped after 20 s of digital silence")
                                 }
                                 continue
                             }
                             if (bufferGated) {
                                 bufferGated = false
-                                Timber.i("Silence gate: audio resumed, output restarted instantly")
+                                acquireCaptureWakeLockForGeneration(runGeneration)
+                                Timber.i("Silence gate: audio resumed, output and WakeLock restarted instantly")
                             }
                             // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -1480,13 +1508,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
                                         track.stop()
-                                    Timber.i("Silence gate: DSP chain and output stopped after 20 s of digital silence")
+                                    releaseCaptureWakeLock()
+                                    Timber.i("Silence gate: DSP chain, output, and WakeLock stopped after 20 s of digital silence")
                                 }
                                 continue
                             }
                             if (bufferGated) {
                                 bufferGated = false
-                                Timber.i("Silence gate: audio resumed, output restarted instantly")
+                                acquireCaptureWakeLockForGeneration(runGeneration)
+                                Timber.i("Silence gate: audio resumed, output and WakeLock restarted instantly")
                             }
                             // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -1839,27 +1869,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
-    private fun pauseCaptureForProfile(device: RoutingObserver.Device?) {
-        if (isServiceDisposing) return
-        val wasRunning = isRunning
-        val alreadyPaused = isPausedForProfile
-        isPausedForProfile = true
-        projectionRequestInFlight = false
-        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
-        notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
-
-        if (wasRunning) {
-            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; stopping audio processing")
-            if (stopRecording()) {
-                isProcessorDisposing = false
-            } else {
-                Timber.w("Profile pause: capture thread did not stop in 500ms; scheduling retry")
-                mainHandler.postDelayed(pendingProfilePauseStopRetry, PROFILE_PAUSE_STOP_RETRY_MS)
-            }
-        } else if (!alreadyPaused) {
-            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; standby without capture")
-        }
-
+    private fun finalizeProfileStandby(device: RoutingObserver.Device?) {
         // Completely stop & release MediaProjection and downgrade FGS type to MEDIA_PLAYBACK
         // so Android removes the red status-bar screen-capture indicator while in standby.
         releaseCaptureWakeLock()
@@ -1878,6 +1888,44 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
+    private fun pauseCaptureForProfile(device: RoutingObserver.Device?) {
+        if (isServiceDisposing) return
+        val wasRunning = isRunning
+        val alreadyPaused = isPausedForProfile
+        isPausedForProfile = true
+        projectionRequestInFlight = false
+        mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
+
+        val stopCompleted = if (wasRunning) {
+            Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; stopping audio processing")
+            if (stopRecording()) {
+                isProcessorDisposing = false
+                true
+            } else {
+                pendingProfilePauseDevice = device
+                Timber.w("Profile pause: capture thread did not stop in 500ms; deferring MediaProjection release and scheduling retry")
+                mainHandler.postDelayed(pendingProfilePauseStopRetry, PROFILE_PAUSE_STOP_RETRY_MS)
+                false
+            }
+        } else {
+            if (!alreadyPaused) {
+                Timber.i("Active output profile '${device?.id}' (${device?.name}) is not selected; standby without capture")
+            }
+            true
+        }
+
+        if (stopCompleted) {
+            pendingProfilePauseDevice = null
+            finalizeProfileStandby(device)
+        } else {
+            // Keep MediaProjection and FGS type alive until the capture thread exits cleanly,
+            // while immediately unmuting active playback sessions.
+            sessionManager?.setPaused(true)
+            notificationSessions = emptyArray()
+        }
+    }
+
     private fun resumeCaptureForProfile() {
         if (isServiceDisposing || !isServiceStarted) return
         if (!isPausedForProfile) return
@@ -1893,6 +1941,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
 
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        pendingProfilePauseDevice = null
         // Guard against duplicate capture threads (BUG-02) if previous thread is still exiting
         if (isRunning) {
             if (!stopRecording()) {
@@ -1920,22 +1969,35 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
     private fun acquireCaptureWakeLock() {
         synchronized(wakeLockGuard) {
-            try {
-                val existing = captureWakeLock
-                if (existing?.isHeld == true) return
-                val pm = applicationContext.getSystemService<PowerManager>() ?: return
-                val wl = existing ?: pm.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    "${BuildConfig.APPLICATION_ID}:AudioCapture",
-                ).apply {
-                    setReferenceCounted(false)
-                }
-                wl.acquire()
-                captureWakeLock = wl
-                Timber.d("Acquired PARTIAL_WAKE_LOCK for active audio capture")
-            } catch (ex: Exception) {
-                Timber.w(ex, "Failed to acquire capture WakeLock")
+            acquireCaptureWakeLockLocked()
+        }
+    }
+
+    private fun acquireCaptureWakeLockForGeneration(runGeneration: Long) {
+        synchronized(wakeLockGuard) {
+            if (captureGeneration.get() != runGeneration || isServiceDisposing || isPausedForProfile) {
+                return
             }
+            acquireCaptureWakeLockLocked()
+        }
+    }
+
+    private fun acquireCaptureWakeLockLocked() {
+        try {
+            val existing = captureWakeLock
+            if (existing?.isHeld == true) return
+            val pm = applicationContext.getSystemService<PowerManager>() ?: return
+            val wl = existing ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "${BuildConfig.APPLICATION_ID}:AudioCapture",
+            ).apply {
+                setReferenceCounted(false)
+            }
+            wl.acquire()
+            captureWakeLock = wl
+            Timber.d("Acquired PARTIAL_WAKE_LOCK for active audio capture")
+        } catch (ex: Exception) {
+            Timber.w(ex, "Failed to acquire capture WakeLock")
         }
     }
 
