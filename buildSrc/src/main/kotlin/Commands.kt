@@ -1,5 +1,4 @@
 import org.gradle.api.Project
-import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.TimeZone
 import java.util.Date
@@ -7,13 +6,11 @@ import java.util.Date
 // Git is needed in your system PATH for these commands to work.
 // If it's not installed, you can return a random value as a workaround
 fun Project.getCommitCount(): String {
-    return runCommand("git rev-list --count HEAD")
-    // return "1"
+    return runCommand("git rev-list --count HEAD").ifEmpty { "1" }
 }
 
 fun Project.getGitSha(): String {
-    return runCommand("git rev-parse --short HEAD")
-    // return "1"
+    return runCommand("git rev-parse --short HEAD").ifEmpty { "unknown" }
 }
 
 fun Project.getBuildTime(): String {
@@ -23,10 +20,14 @@ fun Project.getBuildTime(): String {
 }
 
 fun Project.runCommand(command: String): String {
-    val byteOut = ByteArrayOutputStream()
-    project.exec {
-        commandLine = command.split(" ")
-        standardOutput = byteOut
+    return try {
+        val process = ProcessBuilder(command.split(" "))
+            .directory(project.rootDir)
+            .redirectErrorStream(false)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        if (process.waitFor() == 0) output else ""
+    } catch (_: Exception) {
+        ""
     }
-    return String(byteOut.toByteArray()).trim()
 }

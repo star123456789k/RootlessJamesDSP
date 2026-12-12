@@ -78,6 +78,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_RELOAD
 import me.timschneeberger.rootlessjamesdsp.utils.Constants.ACTION_SERVICE_SOFT_REBOOT_CORE
 import me.timschneeberger.rootlessjamesdsp.utils.ActivePlaybackSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
+import me.timschneeberger.rootlessjamesdsp.utils.AudioOutputGuard
 import me.timschneeberger.rootlessjamesdsp.utils.AudioSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
 import me.timschneeberger.rootlessjamesdsp.utils.UsbHardwareSampleRateDetector
@@ -113,7 +114,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     pauseCaptureForProfile(currentDevice)
                     return
                 } else if (allowed && isPausedForProfile) {
-                    resumeCaptureForProfile()
+                    // Don't bypass a pending Bluetooth/USB route-settle delay when playback starts mid-handshake
+                    if (!mainHandler.hasCallbacks(outputRouteUpdateRunnable)) {
+                        resumeCaptureForProfile()
+                    }
                     return
                 }
             }
@@ -231,10 +235,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 usbRouteChangedPending = false
                 pauseCaptureForProfile(device)
             } else {
-                val delayMs = if (usbRouteChangedPending || device?.group == RoutingObserver.DeviceGroup.USB) {
-                    USB_ROUTE_SETTLE_DELAY_MS
-                } else {
-                    OUTPUT_ROUTE_SETTLE_DELAY_MS
+                val delayMs = when {
+                    usbRouteChangedPending || device?.group == RoutingObserver.DeviceGroup.USB ->
+                        USB_ROUTE_SETTLE_DELAY_MS
+                    device?.group == RoutingObserver.DeviceGroup.BLUETOOTH ->
+                        BT_ROUTE_SETTLE_DELAY_MS
+                    else -> OUTPUT_ROUTE_SETTLE_DELAY_MS
                 }
                 mainHandler.postDelayed(outputRouteUpdateRunnable, delayMs)
             }
@@ -248,11 +254,17 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             if (addedDevices.any { it.isSink && isUsbAudioDevice(it) }) {
                 usbRouteChangedPending = true
             }
+            val btAdded = addedDevices.any { it.isSink && isBluetoothAudioDevice(it) }
             routingObserver.refreshCurrentDevice()
             mainHandler.removeCallbacks(outputRouteUpdateRunnable)
-            // USB profiles are populated asynchronously after the device-added callback;
-            // brief settle delay also coalesces rapid route switches on BT/wired outputs.
-            val delayMs = if (usbRouteChangedPending) USB_ROUTE_SETTLE_DELAY_MS else OUTPUT_ROUTE_SETTLE_DELAY_MS
+            // USB profiles and Bluetooth A2DP/SSC/LDAC codecs negotiate asynchronously after
+            // device-added; wait long enough for the route and HAL rate to settle before opening
+            // AudioRecord/AudioTrack.
+            val delayMs = when {
+                usbRouteChangedPending -> USB_ROUTE_SETTLE_DELAY_MS
+                btAdded -> BT_ROUTE_SETTLE_DELAY_MS
+                else -> OUTPUT_ROUTE_SETTLE_DELAY_MS
+            }
             mainHandler.postDelayed(outputRouteUpdateRunnable, delayMs)
         }
 
@@ -328,6 +340,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var activeContentSampleRate = 0
     private var activeUsbHardwareSampleRate = 0
     private var lastUsbSourceSampleRate = 0
+    private var lastCaptureDeviceId: String? = null
+    private var lastCaptureDeviceGroup: RoutingObserver.DeviceGroup? = null
+    private var lastCaptureSampleRate = 0
+    private var ioErrorRestartCount = 0
+    @Volatile
+    private var dspBlowupRecoveryCount = 0
     private var usbHardwareRateReconfigurationPending = false
     private var sampleRateDetectionGeneration = 0
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -421,9 +439,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             sessionManager?.sessionPolicyDatabase?.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
         }
 
-        // Setup core engine
+        // Setup core engine (deferred sync until startRecording() sets the real sample rate
+        // so sample-rate-dependent filters & convolver IRs are never built at 0 Hz)
         engine = JamesDspLocalEngine(this, ProcessorMessageHandler())
-        engine.syncWithPreferences()
         audioManager.registerAudioPlaybackCallback(
             sampleRatePlaybackCallback,
             Handler(Looper.getMainLooper()),
@@ -1200,10 +1218,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 "Record frames: ${recorder?.bufferSizeInFrames ?: -1}; " +
                 "Track frames: ${track.bufferSizeInFrames}; Queue drop: disabled")
 
-        if(engine.sampleRate.toInt() != sampleRate) {
-            Timber.d("Sampling rate changed to ${sampleRate}Hz")
-            engine.sampleRate = sampleRate.toFloat()
-        }
+        val activeDevice = routingObserver.refreshCurrentDevice()
+        lastCaptureDeviceId = activeDevice?.id
+        lastCaptureDeviceGroup = activeDevice?.group
+        lastCaptureSampleRate = sampleRate
+        dspBlowupRecoveryCount = 0
+
+        // Reset native DSP handle cleanly on pipeline start/route restart so no stale
+        // or destabilized IIR/convolver delay lines carry over across routes or sample rates.
+        engine.resetForPipelineStart(sampleRate.toFloat())
 
         // TODO Move all audio-related code to C++
         val pcmSource: LoopbackPcmSource? = loopbackClient?.pcmSource
@@ -1321,6 +1344,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     return true
                 }
 
+                // Ensure full DSP preference sync at the settled sample rate finishes
+                // before processing sample 0 so filters never run with uninitialized state.
+                engine.awaitPendingSync()
+                if (smoothVolumeEnabled) {
+                    applySmoothVolume()
+                }
+
+                val fadeTotalFrames = (sampleRate * STARTUP_FADE_IN_MS / 1000).coerceAtLeast(1)
+                var fadePositionFrames = 0
+                var consecutiveReadErrors = 0
+                var consecutiveWriteErrors = 0
+
                 while (captureGeneration.get() == runGeneration) {
                     if(recreateRecorderRequested) {
                         recreateRecorderRequested = false
@@ -1408,9 +1443,37 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             pcmSource!!.read(shortBuffer, 0, shortBuffer.size)
                         else
                             recorder!!.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
-                        if (samples > 0) {
-                            tracer.onRead(recorder, shortBuffer, samples)
-                            if (isSilentBlockShort(shortBuffer, samples)) {
+                        if (samples < 0) {
+                            if (loopbackCapture) {
+                                Timber.i("[Loopback] PCM source closed ($samples); exiting capture loop")
+                                break
+                            }
+                            if (hasExternalAudioRecording()) {
+                                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                    track.stop()
+                                }
+                                fadePositionFrames = 0
+                                try { Thread.sleep(200) } catch (_: InterruptedException) { break }
+                                continue
+                            }
+                            consecutiveReadErrors++
+                            Timber.w("AudioRecord.read(short) failed: $samples (streak=$consecutiveReadErrors)")
+                            if (samples == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                                schedulePipelineErrorRestart(runGeneration, "AudioRecord read error $samples")
+                                break
+                            }
+                            try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                            continue
+                        }
+                        if (samples == 0) {
+                            try { Thread.sleep(5) } catch (_: InterruptedException) { break }
+                            continue
+                        }
+                        consecutiveReadErrors = 0
+                        val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
+                        if (validSamples > 0) {
+                            tracer.onRead(recorder, shortBuffer, validSamples)
+                            if (isSilentBlockShort(shortBuffer, validSamples)) {
                                 if (consecutiveSilentBlocks == 0)
                                     gapStartAt = android.os.SystemClock.elapsedRealtime()
                                 consecutiveSilentBlocks++
@@ -1428,8 +1491,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             // stops the output track and skips the DSP chain;
                             // capture keeps running, so the first non-silent
                             // block below resumes playback without losing it.
-                            val bufferSecs = samples / 2.0 / sampleRate
-                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentShort(shortBuffer, samples), bufferSecs)) {
+                            val bufferSecs = validSamples / 2.0 / sampleRate
+                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentShort(shortBuffer, validSamples), bufferSecs)) {
                                 if (!bufferGated) {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
@@ -1446,6 +1509,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             }
                             // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                fadePositionFrames = 0
                                 prefillTrackSilence(
                                     track,
                                     outputFormat.encoding,
@@ -1457,21 +1521,35 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 track.play()
                                 tracer.onTrackStarted()
                             }
-                            // Обработка выполняется всегда, кроме закрытого
-                            // silence-gate: после 20с цифровой тишины DSP-state
-                            // затух ниже слышимости (дольше любого хвоста реверба).
-                            // In-place: тот же буфер подаётся на вход и выход — нативный движок
-                            // видит один и тот же массив и обрабатывает без промежуточной копии
-                            engine.processInt16(shortBuffer, shortBuffer)
+                            // Process only the actually read stereo samples (never stale buffer tails)
+                            engine.processInt16(shortBuffer, shortBuffer, 0, validSamples)
+                            fadePositionFrames = AudioOutputGuard.applyFadeInShort(
+                                shortBuffer,
+                                validSamples,
+                                fadePositionFrames,
+                                fadeTotalFrames,
+                            )
                             tracer.onProcessed()
                             val written = writeShortOutput(
                                 track,
                                 outputFormat.encoding,
                                 shortBuffer,
-                                samples,
+                                validSamples,
                                 floatOutBuffer,
                                 packedOutputBuffer,
                             )
+                            if (written < 0) {
+                                consecutiveWriteErrors++
+                                Timber.w("AudioTrack.write(short) failed: $written (streak=$consecutiveWriteErrors)")
+                                if (written == AudioTrack.ERROR_DEAD_OBJECT || consecutiveWriteErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                                    schedulePipelineErrorRestart(runGeneration, "AudioTrack write error $written")
+                                    break
+                                }
+                                try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                                continue
+                            }
+                            consecutiveWriteErrors = 0
+                            ioErrorRestartCount = 0
                             tracer.onWritten(track, shortBuffer, written)
                             if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = !loopbackCapture))
                                 Timber.d("${engine.voiceIsolationStats()} buffer=${voiceIsolationBuffer.status}")
@@ -1482,9 +1560,33 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             throw IllegalStateException("Float encoding is not available in loopback mode")
                         else
                             recorder!!.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
-                        if (samples > 0) {
-                            tracer.onRead(recorder, floatBuffer, samples)
-                            if (isSilentBlock(floatBuffer, samples)) {
+                        if (samples < 0) {
+                            if (hasExternalAudioRecording()) {
+                                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                    track.stop()
+                                }
+                                fadePositionFrames = 0
+                                try { Thread.sleep(200) } catch (_: InterruptedException) { break }
+                                continue
+                            }
+                            consecutiveReadErrors++
+                            Timber.w("AudioRecord.read(float) failed: $samples (streak=$consecutiveReadErrors)")
+                            if (samples == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                                schedulePipelineErrorRestart(runGeneration, "AudioRecord read error $samples")
+                                break
+                            }
+                            try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                            continue
+                        }
+                        if (samples == 0) {
+                            try { Thread.sleep(5) } catch (_: InterruptedException) { break }
+                            continue
+                        }
+                        consecutiveReadErrors = 0
+                        val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
+                        if (validSamples > 0) {
+                            tracer.onRead(recorder, floatBuffer, validSamples)
+                            if (isSilentBlock(floatBuffer, validSamples)) {
                                 if (consecutiveSilentBlocks == 0)
                                     gapStartAt = android.os.SystemClock.elapsedRealtime()
                                 consecutiveSilentBlocks++
@@ -1502,8 +1604,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             // stops the output track and skips the DSP chain;
                             // capture keeps running, so the first non-silent
                             // block below resumes playback without losing it.
-                            val bufferSecs = samples / 2.0 / sampleRate
-                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentFloat(floatBuffer, samples), bufferSecs)) {
+                            val bufferSecs = validSamples / 2.0 / sampleRate
+                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentFloat(floatBuffer, validSamples), bufferSecs)) {
                                 if (!bufferGated) {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
@@ -1520,6 +1622,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             }
                             // Resume track if suspended (with ~100ms pre-fill headroom)
                             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                fadePositionFrames = 0
                                 prefillTrackSilence(
                                     track,
                                     outputFormat.encoding,
@@ -1531,21 +1634,49 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 track.play()
                                 tracer.onTrackStarted()
                             }
-                            // Обработка выполняется всегда, кроме закрытого
-                            // silence-gate: после 20с цифровой тишины DSP-state
-                            // затух ниже слышимости (дольше любого хвоста реверба).
-                            // In-place: тот же буфер подаётся на вход и выход — нативный движок
-                            // видит один и тот же массив и обрабатывает без промежуточной копии
-                            engine.processFloat(floatBuffer, floatBuffer)
+                            // Process only the actually read stereo samples (never stale buffer tails)
+                            engine.processFloat(floatBuffer, floatBuffer, 0, validSamples)
+                            val nonFiniteCount = AudioOutputGuard.sanitizeFloatBlock(floatBuffer, validSamples)
+                            if (nonFiniteCount > 0) {
+                                Timber.e("DSP produced $nonFiniteCount non-finite sample(s); muting block and resetting engine")
+                                floatBuffer.fill(0f, 0, validSamples)
+                                fadePositionFrames = 0
+                                if (dspBlowupRecoveryCount < MAX_DSP_BLOWUP_RECOVERIES) {
+                                    dspBlowupRecoveryCount++
+                                    engine.resetForPipelineStart(sampleRate.toFloat())
+                                    engine.awaitPendingSync()
+                                    if (smoothVolumeEnabled) applySmoothVolume()
+                                }
+                            } else if (dspBlowupRecoveryCount > 0 && !isSilentBlock(floatBuffer, validSamples)) {
+                                dspBlowupRecoveryCount = 0
+                            }
+                            fadePositionFrames = AudioOutputGuard.applyFadeInFloat(
+                                floatBuffer,
+                                validSamples,
+                                fadePositionFrames,
+                                fadeTotalFrames,
+                            )
                             tracer.onProcessed()
                             val written = writeFloatOutput(
                                 track,
                                 outputFormat.encoding,
                                 floatBuffer,
-                                samples,
+                                validSamples,
                                 shortOutBuffer,
                                 packedOutputBuffer,
                             )
+                            if (written < 0) {
+                                consecutiveWriteErrors++
+                                Timber.w("AudioTrack.write(float) failed: $written (streak=$consecutiveWriteErrors)")
+                                if (written == AudioTrack.ERROR_DEAD_OBJECT || consecutiveWriteErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                                    schedulePipelineErrorRestart(runGeneration, "AudioTrack write error $written")
+                                    break
+                                }
+                                try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                                continue
+                            }
+                            consecutiveWriteErrors = 0
+                            ioErrorRestartCount = 0
                             tracer.onWritten(track, floatBuffer, written)
                             if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = !loopbackCapture))
                                 Timber.d("${engine.voiceIsolationStats()} buffer=${voiceIsolationBuffer.status}")
@@ -1827,6 +1958,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 Intent(this, EngineLauncherActivity::class.java).apply {
                     putExtra(EngineLauncherActivity.EXTRA_FORCE_CAPTURE_REQUEST, true)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
                         Intent.FLAG_ACTIVITY_NO_USER_ACTION or
                         Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION
@@ -1836,6 +1968,45 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             projectionRequestInFlight = false
             Timber.w(ex, "Failed to launch EngineLauncherActivity; falling back to notification")
             ServiceNotificationHelper.pushPermissionPromptNotification(this)
+        }
+    }
+
+    private fun hasExternalAudioRecording(): Boolean {
+        return runCatching {
+            val ownSessionId = activeAudioRecord?.audioSessionId ?: -1
+            audioManager.activeRecordingConfigurations.any { cfg ->
+                cfg.clientAudioSessionId != ownSessionId &&
+                    cfg.clientAudioSource != AUDIO_SOURCE_REMOTE_SUBMIX
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun schedulePipelineErrorRestart(failedGeneration: Long, reason: String) {
+        mainHandler.post {
+            if (isServiceDisposing || isPausedForProfile) return@post
+            if (captureGeneration.get() != failedGeneration) return@post
+            // Another app (camera, voice recorder, call) is holding the mic: stay alive
+            // and wait silently until it releases rather than terminating the DSP service.
+            if (hasExternalAudioRecording()) {
+                Timber.i("External mic/camera recording active ($reason); deferring pipeline recovery")
+                mainHandler.postDelayed({
+                    schedulePipelineErrorRestart(failedGeneration, reason)
+                }, MIC_CONFLICT_RETRY_DELAY_MS)
+                return@post
+            }
+            if (ioErrorRestartCount >= MAX_IO_ERROR_RESTARTS) {
+                Timber.e("Audio pipeline failed repeatedly ($reason); stopping service after $ioErrorRestartCount retries")
+                stopSelf()
+                return@post
+            }
+            ioErrorRestartCount++
+            val backoffMs = 500L * ioErrorRestartCount
+            Timber.w("Recovering audio pipeline after $reason (attempt $ioErrorRestartCount/$MAX_IO_ERROR_RESTARTS in ${backoffMs}ms)")
+            mainHandler.postDelayed({
+                if (isServiceDisposing || isPausedForProfile) return@postDelayed
+                if (captureGeneration.get() != failedGeneration) return@postDelayed
+                restartRecording()
+            }, backoffMs)
         }
     }
 
@@ -1858,12 +2029,33 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        if (usbChanged && !AndroidEq.isEnabled && isRunning && !isProcessorDisposing) {
-            if (isUsbOutputConnected() && followUsbHardwareRate()) {
-                Timber.i("USB audio route changed; detecting physical hardware rate")
-                scheduleUsbHardwareRateReconfiguration()
-            } else {
-                Timber.i("USB audio route removed; rebuilding normal output")
+        if (!AndroidEq.isEnabled && isRunning && !isProcessorDisposing) {
+            if (usbChanged) {
+                if (isUsbOutputConnected() && followUsbHardwareRate()) {
+                    Timber.i("USB audio route changed; detecting physical hardware rate")
+                    scheduleUsbHardwareRateReconfiguration()
+                } else {
+                    Timber.i("USB audio route removed; rebuilding normal output")
+                    restartRecording()
+                }
+                return
+            }
+
+            // Rebuild AudioRecord, AudioTrack, and DSP handle cleanly when routing switches
+            // to/from Bluetooth (or between BT devices) or when the resolved HAL sample rate
+            // changes. Prevents Samsung/Android A2DP codec/rate desync screeching.
+            val currentGroup = currentDevice?.group
+            val btRouteChanged = (currentGroup == RoutingObserver.DeviceGroup.BLUETOOTH ||
+                lastCaptureDeviceGroup == RoutingObserver.DeviceGroup.BLUETOOTH) &&
+                (currentDevice?.id != lastCaptureDeviceId || currentGroup != lastCaptureDeviceGroup)
+            val resolvedRate = if (loopbackCapture) LoopbackCaptureUserService.SAMPLE_RATE else determineSamplingRate()
+            val rateChanged = lastCaptureSampleRate > 0 && resolvedRate != lastCaptureSampleRate
+            if (btRouteChanged || rateChanged) {
+                Timber.i(
+                    "Audio route/rate changed while running (btChanged=$btRouteChanged, " +
+                        "device=${lastCaptureDeviceId}->${currentDevice?.id}, " +
+                        "rate=${lastCaptureSampleRate}->${resolvedRate}Hz); restarting pipeline cleanly"
+                )
                 restartRecording()
             }
         }
@@ -2071,6 +2263,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             device.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
     }
 
+    private fun isBluetoothAudioDevice(device: AudioDeviceInfo): Boolean {
+        return device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            device.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                )) ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                device.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+    }
+
     private fun isUsbOutputConnected(): Boolean {
         return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any(::isUsbAudioDevice)
     }
@@ -2253,7 +2457,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     private fun putPcmSample(buffer: ByteBuffer, encoding: Int, value: Float) {
-        val normalized = value.coerceIn(-1f, 1f)
+        val normalized = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
         when (encoding) {
             AudioFormat.ENCODING_PCM_32BIT -> {
                 val pcm = if (normalized <= -1f) Int.MIN_VALUE
@@ -2277,7 +2481,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     }
 
     private fun floatToPcm16(value: Float): Short {
-        val normalized = value.coerceIn(-1f, 1f)
+        val normalized = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
         return if (normalized <= -1f) Short.MIN_VALUE
         else (normalized * Short.MAX_VALUE).toInt().toShort()
     }
@@ -2424,11 +2628,21 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             Timber.w("buildAudioRecord: ${requested.size - allowed.size} allowlisted app(s) " +
                     "cannot be captured and were skipped; processing them would silence them")
 
+        val applySessionFilter = { allowedUids: Array<Int>?, excludedUids: Array<Int> ->
+            sessionManager?.sessionDatabase?.setAllowedUids(allowedUids)
+            sessionManager?.sessionDatabase?.setExcludedUids(excludedUids)
+            sessionManager?.pollOnce(false)
+            Unit
+        }
+
         if (allowed.isNotEmpty()) {
             allowed.forEach { configBuilder.addMatchingUid(it) }
-            sessionManager?.sessionDatabase?.setAllowedUids(allowed.toTypedArray())
-            sessionManager?.sessionDatabase?.setExcludedUids(arrayOf())
-            sessionManager?.pollOnce(false)
+            val allowedArray = allowed.toTypedArray()
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applySessionFilter(allowedArray, emptyArray())
+            } else {
+                mainHandler.post { applySessionFilter(allowedArray, emptyArray()) }
+            }
 
             Timber.d("buildAudioRecord: Allowed UIDs only: ${allowed.joinToString("; ")}")
         }
@@ -2436,7 +2650,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             val excluded = (if(excludeRestrictedSessions)
                 sessionManager?.sessionPolicyDatabase?.getRestrictedUids()!!.toList()
             else {
-                sessionManager?.pollOnce(false)
                 emptyList()
             }).toMutableList()
 
@@ -2447,9 +2660,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             excluded += Process.myUid()
 
             excluded.forEach { configBuilder.excludeUid(it) }
-            sessionManager?.sessionDatabase?.setAllowedUids(null)
-            sessionManager?.sessionDatabase?.setExcludedUids(excluded.toTypedArray())
-            sessionManager?.pollOnce(false)
+            val excludedArray = excluded.toTypedArray()
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applySessionFilter(null, excludedArray)
+            } else {
+                mainHandler.post { applySessionFilter(null, excludedArray) }
+            }
 
             Timber.d("buildAudioRecord: Excluded UIDs: ${excluded.joinToString("; ")}")
         }
@@ -2560,11 +2776,18 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         private const val OUTPUT_ROUTE_SETTLE_DELAY_MS = 250L
+        private const val BT_ROUTE_SETTLE_DELAY_MS = 650L
         private const val PROFILE_PAUSE_STOP_RETRY_MS = 200L
         private const val PROJECTION_REQUEST_TIMEOUT_MS = 15_000L
         private const val USB_ROUTE_SETTLE_DELAY_MS = 750L
         private const val USB_HARDWARE_RATE_SETTLE_DELAY_MS = 500L
         private const val CONTENT_RATE_SETTLE_DELAY_MS = 700L
+        private const val STARTUP_FADE_IN_MS = 15
+        private const val MAX_CONSECUTIVE_IO_ERRORS = 3
+        private const val MAX_IO_ERROR_RESTARTS = 3
+        private const val MAX_DSP_BLOWUP_RECOVERIES = 2
+        private const val MIC_CONFLICT_RETRY_DELAY_MS = 1000L
+        private const val AUDIO_SOURCE_REMOTE_SUBMIX = 8
         private const val PREFILL_CHUNK_FRAMES = 480
         private const val MIN_CAPTURE_READ_FRAMES = 960
         private const val MAX_CAPTURE_READ_FRAMES = 2048

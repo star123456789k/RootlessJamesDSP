@@ -3,6 +3,7 @@
 #define TAG "JamesDspWrapper_JNI"
 #include <Log.h>
 
+#include <cmath>
 #include <string>
 #include <jni.h>
 #include <vector>
@@ -300,6 +301,20 @@ static void extrasProcess(const JamesDspWrapper* wrapper, float* data, size_t fr
         viper_agc_process_interleaved(wrapper->viperAgc, data, frames);
 }
 
+static void sanitizeFloatSamples(float* data, size_t sampleCount)
+{
+    for (size_t i = 0; i < sampleCount; ++i)
+    {
+        float v = data[i];
+        if (!std::isfinite(v))
+            data[i] = 0.0f;
+        else if (v > 1.0f)
+            data[i] = 1.0f;
+        else if (v < -1.0f)
+            data[i] = -1.0f;
+    }
+}
+
 extern "C"
 JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JNIEnv *env, jobject obj, jlong self, jshortArray inputObj, jshortArray outputObj, jint offset, jint size)
@@ -358,7 +373,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
                 lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, tmp.data(), frames);
             for (size_t i = 0; i < frames * 2; ++i)
             {
-                float v = tmp[i] * 32768.0f;
+                float s = tmp[i];
+                if (!std::isfinite(s)) s = 0.0f;
+                float v = s * 32768.0f;
                 if (v > 32767.0f) v = 32767.0f;
                 if (v < -32768.0f) v = -32768.0f;
                 input[offset + i] = (short)v;
@@ -414,7 +431,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
             lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, tmp.data(), frames);
         for (size_t i = 0; i < frames * 2; ++i)
         {
-            float v = tmp[i] * 32768.0f;
+            float s = tmp[i];
+            if (!std::isfinite(s)) s = 0.0f;
+            float v = s * 32768.0f;
             if (v > 32767.0f) v = 32767.0f;
             if (v < -32768.0f) v = -32768.0f;
             output[i] = (short)v;
@@ -565,6 +584,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
         if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
             lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, input + offset, inputLength / 2);
 
+        sanitizeFloatSamples(input + offset, (size_t)inputLength);
+
         env->ReleaseFloatArrayElements(inputObj, input, 0);
         return;
     }
@@ -616,6 +637,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
     {
         lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, output, inputLength / 2);
     }
+
+    sanitizeFloatSamples(output, (size_t)inputLength);
 
     env->ReleaseFloatArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputObj, output, 0);

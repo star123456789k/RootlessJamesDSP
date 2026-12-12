@@ -19,14 +19,6 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
     }
 
     private fun process(context: Context, dump: String): ISessionInfoDump {
-
-        // API 29 (No session id)
-        val playbackConfRegex29 = """ID:\d+.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
-        // API 30 (No session id)
-        val playbackConfRegex30 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+)""".toRegex()
-        // API 31+
-        val playbackConfRegex31 = """AudioPlaybackConfiguration.*u\/pid:(\d+)\/(\d+).*usage=(\w+).*content=(\w+).*sessionId:(\d+)""".toRegex()
-
         val sidPidLookupMap = mutableMapOf<Int /* pid */, Int /* sid */>()
         val globalSessionRefs = AudioFlingerServiceDumpUtils.dump(context)
         globalSessionRefs?.forEach {
@@ -48,12 +40,12 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
 
-        var matches = playbackConfRegex31.findAll(dump)
+        var matches = PLAYBACK_CONF_REGEX_31.findAll(dump).toList()
         // Fallbacks
-        if(matches.count() <= 0)
-            matches = playbackConfRegex30.findAll(dump)
-        if(matches.count() <= 0)
-            matches = playbackConfRegex29.findAll(dump)
+        if (matches.isEmpty())
+            matches = PLAYBACK_CONF_REGEX_30.findAll(dump).toList()
+        if (matches.isEmpty())
+            matches = PLAYBACK_CONF_REGEX_29.findAll(dump).toList()
 
         // Note: API 29 & 30 lack a session id
         matches.forEach next@ {
@@ -125,5 +117,15 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
 
     companion object {
         const val TARGET_SERVICE = "audio"
+
+        // API 31+ (includes sessionId; \s+ also matches Samsung line-wrapped dumps)
+        private val PLAYBACK_CONF_REGEX_31 =
+            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)\s+state:started\s+attr:AudioAttributes:\s+usage=(\w+)\s+content=(\w+)[^\n]*sessionId:(\d+)""".toRegex()
+        // API 30 (no sessionId; falls back to AudioFlinger PID->SID lookup)
+        private val PLAYBACK_CONF_REGEX_30 =
+            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)\s+state:started\s+attr:AudioAttributes:\s+usage=(\w+)\s+content=(\w+)""".toRegex()
+        // API 29 fallback
+        private val PLAYBACK_CONF_REGEX_29 =
+            """u/pid:(\d+)/(\d+)[^\n]*state:started[^\n]*usage=(\w+)\s+content=(\w+)""".toRegex()
     }
 }

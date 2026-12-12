@@ -4,10 +4,13 @@ import android.content.Context
 import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.interop.structure.EelVmVariable
 import me.timschneeberger.rootlessjamesdsp.model.DynamicEqBand
@@ -35,6 +38,8 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
+    @Volatile
+    private var lastSyncJob: Job? = null
     protected val cache = PreferenceCache(context)
 
     override fun close() {
@@ -44,8 +49,27 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     }
 
     open fun syncWithPreferences(forceUpdateNamespaces: Array<String>? = null) {
-        syncScope.launch {
+        lastSyncJob = syncScope.launch {
             syncWithPreferencesAsync(forceUpdateNamespaces)
+        }
+    }
+
+    /**
+     * Waits up to [timeoutMs] for any in-flight [syncWithPreferences] job to finish.
+     * Called from the capture thread before processing its first audio block so
+     * DSP filters are never fed samples with zero-rate or partially updated state.
+     */
+    fun awaitPendingSync(timeoutMs: Long = 2000L) {
+        val job = lastSyncJob ?: return
+        if (job.isCompleted) return
+        runBlocking {
+            val completed = withTimeoutOrNull(timeoutMs) {
+                job.join()
+                true
+            }
+            if (completed == null) {
+                Timber.w("Timed out waiting ${timeoutMs}ms for DSP preference sync")
+            }
         }
     }
 
@@ -262,6 +286,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             // main-PEQ-only bands, silently dropping Squig Live EQ.
             val seen = HashSet<String>()
             targets.retainAll { seen.add(it) }
+            val succeededNamespaces = ArrayList<String>(targets.size)
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
 
@@ -474,13 +499,15 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     else -> true
                 }
 
-                if(!result) {
+                if (result) {
+                    succeededNamespaces.add(it)
+                } else {
                     Timber.e("Failed to apply $it")
                 }
             }
 
-            cache.markChangesAsCommitted()
-            Timber.i("Preferences synchronized")
+            cache.markNamespacesCommitted(succeededNamespaces)
+            Timber.i("Preferences synchronized (committed=${succeededNamespaces.size}/${targets.size})")
         }
     }
 
@@ -542,6 +569,12 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         if(!enable || !File(path).exists() || File(path).isDirectory) {
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             return true
+        }
+
+        // Resampling an IR with targetSampleRate <= 0 yields a zero-length / corrupt IR buffer
+        if (targetSampleRate <= 0) {
+            Timber.w("setConvolver: skipping, sample rate not yet known ($targetSampleRate)")
+            return false
         }
 
         val advConv = waveEditStr.split(";")

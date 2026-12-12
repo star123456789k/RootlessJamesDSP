@@ -1,6 +1,7 @@
 package me.timschneeberger.rootlessjamesdsp.session.dump.provider
 
 import android.content.Context
+import android.os.Build
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.model.AudioSessionDumpEntry
 import me.timschneeberger.rootlessjamesdsp.session.dump.data.AudioPolicyServiceDump
@@ -21,19 +22,22 @@ class AudioPolicyServiceDumpProvider : ISessionDumpProvider {
     }
 
     private fun process(context: Context, dump: String): ISessionInfoDump {
-        // API 29+
-        val sessionRegex = """Session Id:\s*(\d+)\s+UID:\s*(\d+)[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
-        // API 33+
-        val sessionRegex33 = """Session ID:\s*(\d+);\s*uid \s*(\d+);[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
-        // General
-        val captureAllowedRegex = """allowPlaybackCapture=(\S+)(?:\s*,).+packageName=(\S+)""".toRegex()
-
         val sessions = hashMapOf<Int, AudioSessionDumpEntry>()
 
-        var matches = sessionRegex.findAll(dump)
-        if(matches.count() <= 0)
-        {
-            matches = sessionRegex33.findAll(dump)
+        val primaryRegex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SESSION_REGEX_33
+        } else {
+            SESSION_REGEX
+        }
+        val fallbackRegex = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            SESSION_REGEX
+        } else {
+            SESSION_REGEX_33
+        }
+
+        var matches = primaryRegex.findAll(dump).toList()
+        if (matches.isEmpty()) {
+            matches = fallbackRegex.findAll(dump).toList()
         }
 
         matches.forEach next@ {
@@ -60,7 +64,7 @@ class AudioPolicyServiceDumpProvider : ISessionDumpProvider {
 
         // Parse capture allow log
         val captureAllowLog = hashMapOf<String, Boolean>()
-        captureAllowedRegex.findAll(dump).forEach regexLoop@{ it2 ->
+        CAPTURE_ALLOWED_REGEX.findAll(dump).forEach regexLoop@{ it2 ->
             val pkgName = it2.groups[2]?.value?.replace("shared:", "") ?: return@regexLoop
             val allowed = it2.groups[1]?.value?.trim()?.lowercase(Locale.ROOT) == "true"
             captureAllowLog[pkgName] = allowed
@@ -87,5 +91,15 @@ class AudioPolicyServiceDumpProvider : ISessionDumpProvider {
     companion object
     {
         const val TARGET_SERVICE = "media.audio_policy"
+
+        // API 29+
+        private val SESSION_REGEX =
+            """Session Id:\s*(\d+)\s+UID:\s*(\d+)[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
+        // API 33+
+        private val SESSION_REGEX_33 =
+            """Session ID:\s*(\d+);\s*uid \s*(\d+);[\S\s]*?Attributes:[\S\s]*?Content type:\s*(\w+)\s*Usage:\s*(\w+)""".toRegex()
+        // General
+        private val CAPTURE_ALLOWED_REGEX =
+            """allowPlaybackCapture=(\S+)(?:\s*,).+packageName=(\S+)""".toRegex()
     }
 }

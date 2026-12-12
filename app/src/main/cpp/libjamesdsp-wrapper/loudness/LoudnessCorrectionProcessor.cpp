@@ -216,6 +216,30 @@ void LoudnessCorrectionProcessor::recomputeCoefficients(double volume,
         double cascadePeak = maxGain; // floor: at least the max individual gain
         if (isoActiveBandCount > 0)
         {
+            struct ProbeBandCoeff {
+                double b0, b1, b2, a0, a1, a2;
+            };
+            ProbeBandCoeff probeBands[ISO226_NUM_BANDS];
+            int probeBandCount = 0;
+            for (int j = 0; j < ISO226_NUM_BANDS; j++)
+            {
+                double gain = isoGains[j] * cfg.attenuation;
+                if (std::abs(gain) < 0.05) continue;
+                if (iso226Freqs[j] > nyquist * 0.98) continue;
+                double w0 = 2.0 * M_PI * iso226Freqs[j] / cfg.sampleRate;
+                double A = std::pow(10.0, gain / 40.0);
+                double alpha = std::sin(w0) / (2.0 * qThirdOctave);
+                double neg2CosW0 = -2.0 * std::cos(w0);
+                probeBands[probeBandCount++] = {
+                    1.0 + alpha * A,
+                    neg2CosW0,
+                    1.0 - alpha * A,
+                    1.0 + alpha / A,
+                    neg2CosW0,
+                    1.0 - alpha / A
+                };
+            }
+
             for (int i = 0; i < ISO226_NUM_BANDS; i++)
             {
                 /* BUG-09: evaluate on a denser probe grid (center plus the
@@ -233,27 +257,18 @@ void LoudnessCorrectionProcessor::recomputeCoefficients(double volume,
                     double f = testFreqs[tf];
                     if (f <= 0.0) continue;
                     double w = 2.0 * M_PI * f / cfg.sampleRate;
+                    double cosw = std::cos(w);
+                    double sinw = std::sin(w);
+                    double cos2w = 2.0 * cosw * cosw - 1.0;
+                    double sin2w = 2.0 * sinw * cosw;
                     double total = 0.0;
-                    for (int j = 0; j < ISO226_NUM_BANDS; j++)
+                    for (int j = 0; j < probeBandCount; j++)
                     {
-                        double gain = isoGains[j] * cfg.attenuation;
-                        if (std::abs(gain) < 0.05) continue;
-                        if (iso226Freqs[j] > nyquist * 0.98) continue;
-                        double w0 = 2.0 * M_PI * iso226Freqs[j] / cfg.sampleRate;
-                        double A = std::pow(10.0, gain / 40.0);
-                        double alpha = std::sin(w0) / (2.0 * qThirdOctave);
-                        double b0 = 1.0 + alpha * A;
-                        double b1 = -2.0 * std::cos(w0);
-                        double b2 = 1.0 - alpha * A;
-                        double a0 = 1.0 + alpha / A;
-                        double a1 = -2.0 * std::cos(w0);
-                        double a2 = 1.0 - alpha / A;
-                        double cosw = std::cos(w), cos2w = std::cos(2.0 * w);
-                        double sinw = std::sin(w), sin2w = std::sin(2.0 * w);
-                        double num_re = b0 + b1 * cosw + b2 * cos2w;
-                        double num_im = b1 * sinw + b2 * sin2w;
-                        double den_re = a0 + a1 * cosw + a2 * cos2w;
-                        double den_im = a1 * sinw + a2 * sin2w;
+                        const auto& c = probeBands[j];
+                        double num_re = c.b0 + c.b1 * cosw + c.b2 * cos2w;
+                        double num_im = c.b1 * sinw + c.b2 * sin2w;
+                        double den_re = c.a0 + c.a1 * cosw + c.a2 * cos2w;
+                        double den_im = c.a1 * sinw + c.a2 * sin2w;
                         double num_sq = num_re * num_re + num_im * num_im;
                         double den_sq = den_re * den_re + den_im * den_im;
                         if (den_sq > 1e-20 && num_sq > 0.0)

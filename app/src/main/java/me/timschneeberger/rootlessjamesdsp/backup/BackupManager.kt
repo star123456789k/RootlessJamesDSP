@@ -4,11 +4,18 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.hippo.unifile.UniFile
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
+import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getApplicationInfoCompat
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
@@ -17,6 +24,8 @@ import okio.buffer
 import okio.gzip
 import okio.sink
 import okio.source
+import org.json.JSONArray
+import org.json.JSONObject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import timber.log.Timber
@@ -65,35 +74,65 @@ class BackupManager(private val context: Context): KoinComponent {
                 throw IllegalStateException("Failed to get handle on file")
             }
 
-            Tar.Composer(file.openOutputStream().sink().gzip().buffer().outputStream()).use { c ->
-                c.metadata = mutableMapOf(
-                    META_MIN_VERSION_CODE to BuildConfig.VERSION_CODE.toString(),
-                    META_FLAVOR to BuildConfig.FLAVOR,
-                    META_IS_BACKUP to true.toString(),
-                    META_HAS_DEVICE_PROFILES to false.toString()
-                )
+            val blockedAppsTempFile = File(context.cacheDir, BLOCKED_APPS_FILENAME)
+            try {
+                Tar.Composer(file.openOutputStream().sink().gzip().buffer().outputStream()).use { c ->
+                    c.metadata = mutableMapOf(
+                        META_MIN_VERSION_CODE to BuildConfig.VERSION_CODE.toString(),
+                        META_FLAVOR to BuildConfig.FLAVOR,
+                        META_IS_BACKUP to true.toString(),
+                        META_HAS_DEVICE_PROFILES to false.toString(),
+                        META_HAS_BLOCKED_APPS to false.toString()
+                    )
 
-                File(context.applicationInfo.dataDir + "/shared_prefs")
-                    .listFiles()
-                    ?.filter { it.name.startsWith("dsp_") }
-                    ?.filter { it.extension == "xml" }
-                    ?.forEach { c.add(it, "shared_prefs/${it.name}") }
+                    File(context.applicationInfo.dataDir + "/shared_prefs")
+                        .listFiles()
+                        ?.filter { it.name.startsWith("dsp_") }
+                        ?.filter { it.extension == "xml" }
+                        ?.forEach { c.add(it, "shared_prefs/${it.name}") }
 
-                if(preferences.get<Boolean>(R.string.key_device_profiles_enable)) {
-                    c.metadata[META_HAS_DEVICE_PROFILES] = true.toString()
-                    File(context.applicationInfo.dataDir + "/files/profiles").let { root ->
-                        root
-                            .walkTopDown()
-                            .forEach { c.add(it, "profiles/${it.toRelativeString(root)}") }
+                    if(preferences.get<Boolean>(R.string.key_device_profiles_enable)) {
+                        c.metadata[META_HAS_DEVICE_PROFILES] = true.toString()
+                        File(context.applicationInfo.dataDir + "/files/profiles").let { root ->
+                            root
+                                .walkTopDown()
+                                .forEach { c.add(it, "profiles/${it.toRelativeString(root)}") }
+                        }
+                    }
+
+                    FileLibraryPreference.types.entries.forEach { entry ->
+                        File(context.getExternalFilesDir(null), "/${entry.key}")
+                            .listFiles()
+                            ?.filter { entry.value.any { ext -> it.absolutePath.endsWith(ext) } }
+                            ?.forEach { c.add(it, "${entry.key}/${it.name}") }
+                    }
+
+                    val blockedApps = runCatching {
+                        runBlocking {
+                            AppBlocklistDatabase.getDatabase(context, CoroutineScope(SupervisorJob()))
+                                .appBlocklistDao()
+                                .getAll()
+                                .first()
+                        }
+                    }.getOrDefault(emptyList())
+                    if (blockedApps.isNotEmpty()) {
+                        val jsonArray = JSONArray()
+                        blockedApps.forEach { app ->
+                            jsonArray.put(
+                                JSONObject().apply {
+                                    put("uid", app.uid)
+                                    put("package_name", app.packageName ?: JSONObject.NULL)
+                                    put("app_name", app.appName ?: JSONObject.NULL)
+                                }
+                            )
+                        }
+                        blockedAppsTempFile.writeText(jsonArray.toString())
+                        c.metadata[META_HAS_BLOCKED_APPS] = true.toString()
+                        c.add(blockedAppsTempFile, BLOCKED_APPS_FILENAME)
                     }
                 }
-
-                FileLibraryPreference.types.entries.forEach { entry ->
-                    File(context.getExternalFilesDir(null), "/${entry.key}")
-                        .listFiles()
-                        ?.filter { entry.value.any { ext -> it.absolutePath.endsWith(ext) } }
-                        ?.forEach { c.add(it, "${entry.key}/${it.name}") }
-                }
+            } finally {
+                blockedAppsTempFile.delete()
             }
 
 
@@ -143,6 +182,9 @@ class BackupManager(private val context: Context): KoinComponent {
                         }
                         else if(file.isDirectory && file.name in FileLibraryPreference.types.keys) {
                             file.copyRecursively(File(context.getExternalFilesDir(null)!!.absolutePath + "/" + file.name), true)
+                        }
+                        else if(file.isFile && file.name == BLOCKED_APPS_FILENAME) {
+                            restoreBlockedApps(file, dirty)
                         }
                     }
 
@@ -206,18 +248,53 @@ class BackupManager(private val context: Context): KoinComponent {
         }
     }
 
+    private fun restoreBlockedApps(jsonFile: File, dirty: Boolean) {
+        val jsonArray = JSONArray(jsonFile.readText())
+        val restored = ArrayList<BlockedApp>(jsonArray.length())
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.optJSONObject(i) ?: continue
+            val pkg = obj.optString("package_name").takeIf { it.isNotEmpty() && !obj.isNull("package_name") }
+            val appName = obj.optString("app_name").takeIf { it.isNotEmpty() && !obj.isNull("app_name") }
+            val savedUid = obj.optInt("uid", -1)
+            // Re-resolve current UID by package name so restored entries work across reinstalls/devices
+            val resolvedUid = if (pkg != null) {
+                runCatching {
+                    context.packageManager.getApplicationInfoCompat(pkg, 0).uid
+                }.getOrDefault(savedUid)
+            } else {
+                savedUid
+            }
+            if (resolvedUid > 0) {
+                restored.add(BlockedApp(resolvedUid, pkg, appName))
+            }
+        }
+        runBlocking {
+            val dao = AppBlocklistDatabase.getDatabase(context, CoroutineScope(SupervisorJob()))
+                .appBlocklistDao()
+            if (!dirty) {
+                dao.deleteAll()
+            }
+            if (restored.isNotEmpty()) {
+                dao.insertAll(*restored.toTypedArray())
+            }
+        }
+        Timber.i("Restored ${restored.size} blocked app(s) from backup")
+    }
+
     companion object {
         private const val META_MIN_VERSION_CODE = "min_version_code"
         private const val META_FLAVOR = "flavor"
         private const val META_HAS_DEVICE_PROFILES = "has_device_profiles"
+        private const val META_HAS_BLOCKED_APPS = "has_blocked_apps"
         const val META_IS_BACKUP = "is_backup"
+        const val BLOCKED_APPS_FILENAME = "blocked_apps.json"
 
         /**
          * Strict allowlist matching the layout [createBackup] produces:
-         * `shared_prefs/dsp_*.xml` (flat), any path under `profiles/`, and
-         * `<LibraryDir>/<file with known extension>` (flat). Everything else —
-         * including `profiles/../../…`-style names — is rejected here and by
-         * the canonical-path check in [Tar.Reader.extract].
+         * `shared_prefs/dsp_*.xml` (flat), any path under `profiles/`,
+         * `blocked_apps.json`, and `<LibraryDir>/<file with known extension>` (flat).
+         * Everything else — including `profiles/../../…`-style names — is rejected
+         * here and by the canonical-path check in [Tar.Reader.extract].
          */
         internal fun isKnownFile(name: String): Boolean {
             val normalized = name.replace('\\', '/')
@@ -225,6 +302,10 @@ class BackupManager(private val context: Context): KoinComponent {
             // Never allow parent-directory segments under any backup root;
             // Tar.Reader re-checks this, but the allowlist must be exact too.
             if (normalized.split('/').any { it == ".." }) return false
+
+            if (normalized == BLOCKED_APPS_FILENAME) {
+                return true
+            }
 
             if (normalized.startsWith("shared_prefs/")) {
                 val fileName = normalized.removePrefix("shared_prefs/")

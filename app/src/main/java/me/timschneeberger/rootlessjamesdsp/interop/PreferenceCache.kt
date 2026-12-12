@@ -48,6 +48,11 @@ class PreferenceCache(val context: Context) {
         changedNamespaces.clear()
     }
 
+    fun markNamespacesCommitted(succeeded: Collection<String>) {
+        if (succeeded.isEmpty()) return
+        changedNamespaces.removeAll(succeeded.toSet())
+    }
+
     companion object {
         @Suppress("DEPRECATION")
         fun getPreferences(

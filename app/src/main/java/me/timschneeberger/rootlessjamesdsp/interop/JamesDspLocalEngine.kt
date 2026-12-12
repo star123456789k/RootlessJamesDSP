@@ -47,10 +47,60 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         }
     }
 
+    /**
+     * Exclusive write-lock wrapper for native DSP state/parameter mutators.
+     * Prevents concurrent mutation of C/C++ filter coefficients and delay lines
+     * while the real-time audio thread is inside processFloat/processInt16,
+     * which can otherwise destabilize IIR filters into runaway oscillation.
+     */
+    private inline fun <T> withNativeHandleExclusive(crossinline block: (JamesDspHandle) -> T): T? {
+        if (handleClosed) return null
+        val writeLock = handleLock.writeLock()
+        writeLock.lock()
+        try {
+            if (handleClosed) return null
+            return block(handle)
+        } finally {
+            writeLock.unlock()
+        }
+    }
+
+    /**
+     * Re-allocates the native DSP handle cleanly for a new pipeline start / route change
+     * or after recovering from non-finite filter blowup, then triggers a full preference sync.
+     * Clears any poisoned IIR/convolver delay lines without recreating the Android Service.
+     */
+    fun resetForPipelineStart(newSampleRate: Float) {
+        if (newSampleRate <= 0f) return
+        val writeLock = handleLock.writeLock()
+        writeLock.lock()
+        try {
+            if (handleClosed) return
+            val oldHandle = handle
+            val freshHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+            if (freshHandle != 0L) {
+                JamesDspWrapper.setSamplingRate(freshHandle, newSampleRate, false)
+                handle = freshHandle
+                if (oldHandle != 0L) {
+                    JamesDspWrapper.free(oldHandle)
+                }
+                Timber.i("Reset native DSP handle for ${newSampleRate.toInt()}Hz pipeline start")
+            } else {
+                Timber.e("Failed to allocate fresh DSP handle; falling back to setSamplingRate")
+                JamesDspWrapper.setSamplingRate(oldHandle, newSampleRate, false)
+            }
+        } finally {
+            writeLock.unlock()
+        }
+        super.sampleRate = newSampleRate
+        clearCache()
+        syncWithPreferences()
+    }
+
     override var sampleRate: Float
         set(value) {
             super.sampleRate = value
-            withNativeHandle { JamesDspWrapper.setSamplingRate(it, value, false) }
+            withNativeHandleExclusive { JamesDspWrapper.setSamplingRate(it, value, false) }
             context.sendLocalBroadcast(Intent(Constants.ACTION_SAMPLE_RATE_UPDATED))
         }
         get() = super.sampleRate
@@ -252,53 +302,55 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
 
     // Effect config
     override fun setOutputControl(enable: Boolean, threshold: Float, release: Float, postGain: Float): Boolean {
-        val limiterSet = withNativeHandle { JamesDspWrapper.setLimiter(it, enable, threshold, release) } ?: return false
-        val postGainSet = withNativeHandle { JamesDspWrapper.setPostGain(it, postGain) } ?: return false
-        return limiterSet && postGainSet
+        return withNativeHandleExclusive {
+            val limiterSet = JamesDspWrapper.setLimiter(it, enable, threshold, release)
+            val postGainSet = JamesDspWrapper.setPostGain(it, postGain)
+            limiterSet && postGainSet
+        } ?: false
     }
 
     override fun setSmoothVolumeDb(db: Double): Boolean {
-        return withNativeHandle { JamesDspWrapper.setSmoothVolumeGain(it, db) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setSmoothVolumeGain(it, db) } ?: false
     }
 
     override fun setReverb(enable: Boolean, preset: Int): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setReverb(it, enable, preset) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setReverb(it, enable, preset) } ?: false
     }
 
     override fun setCrossfeed(enable: Boolean, mode: Int): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setCrossfeed(it, enable, mode, 0, 0) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setCrossfeed(it, enable, mode, 0, 0) } ?: false
     }
 
     override fun setCrossfeedCustom(enable: Boolean, fcut: Int, feed: Int): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setCrossfeed(it, enable, 99, fcut, feed) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setCrossfeed(it, enable, 99, fcut, feed) } ?: false
     }
 
     override fun setBassBoost(enable: Boolean, maxGain: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setBassBoost(it, enable, maxGain) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setBassBoost(it, enable, maxGain) } ?: false
     }
 
     override fun setStereoEnhancement(enable: Boolean, level: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setStereoEnhancement(it, enable, level) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setStereoEnhancement(it, enable, level) } ?: false
     }
 
     override fun setVacuumTube(enable: Boolean, level: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setVacuumTube(it, enable, level) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setVacuumTube(it, enable, level) } ?: false
     }
 
     override fun setHarmonicExpander(enable: Boolean, harmonicGains: FloatArray, crossoverFreq: Float, mix: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setHarmonicExpander(it, enable, harmonicGains, crossoverFreq, mix) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setHarmonicExpander(it, enable, harmonicGains, crossoverFreq, mix) } ?: false
     }
 
     override fun setSubHarmonicExpander(enable: Boolean, subHarmonicGains: FloatArray, crossoverFreq: Float, mix: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.setSubHarmonicExpander(it, enable, subHarmonicGains, crossoverFreq, mix) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setSubHarmonicExpander(it, enable, subHarmonicGains, crossoverFreq, mix) } ?: false
     }
 
     override fun setNosR2R(enable: Boolean, targetRate: Double, bitDepth: Int,
@@ -306,7 +358,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
                            harmony: Int, serialNumber: Long,
                            jitterAmount: Double, harmonicsAmount: Double, invertPhase: Boolean): Boolean
     {
-        return withNativeHandle {
+        return withNativeHandleExclusive {
             JamesDspWrapper.setNosR2R(it, enable, targetRate, bitDepth,
                 resistorTolerance, deviationGrowth, harmony, serialNumber,
                 jitterAmount, harmonicsAmount, invertPhase)
@@ -319,7 +371,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         interpolationMode: Int,
         bands: DoubleArray
     ): Boolean {
-        return withNativeHandle { JamesDspWrapper.setMultiEqualizer(it, enable, filterType, interpolationMode, bands) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setMultiEqualizer(it, enable, filterType, interpolationMode, bands) } ?: false
     }
 
     override fun setCompanderInternal(
@@ -329,11 +381,11 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         tfTransforms: Int,
         bands: DoubleArray
     ): Boolean {
-        return withNativeHandle { JamesDspWrapper.setCompander(it, enable, timeConstant, granularity, tfTransforms, bands) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setCompander(it, enable, timeConstant, granularity, tfTransforms, bands) } ?: false
     }
 
     override fun setVdcInternal(enable: Boolean, vdc: String): Boolean {
-        return withNativeHandle { JamesDspWrapper.setVdc(it, enable, vdc) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setVdc(it, enable, vdc) } ?: false
     }
 
     override fun setConvolverInternal(
@@ -344,11 +396,11 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         irCrc: Int,
         irSampleRate: Int,
     ): Boolean {
-        return withNativeHandle { JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames) } ?: false
     }
 
     override fun setEqPhaseMode(linearPhase: Boolean): Boolean =
-        withNativeHandle { JamesDspWrapper.setEqPhaseMode(it, linearPhase) } ?: false
+        withNativeHandleExclusive { JamesDspWrapper.setEqPhaseMode(it, linearPhase) } ?: false
 
     override fun setGraphicEqInternal(enable: Boolean, bands: String): Boolean {
         // Передаём EQ-кривую в AndroidEq (Direct Mode) — поддерживает per-channel стерео
@@ -361,10 +413,10 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         if (bands.contains(JamesDspBaseEngine.STEREO_GRAPHIC_EQ_SPLIT)) {
             val left = bands.substringBefore(JamesDspBaseEngine.STEREO_GRAPHIC_EQ_SPLIT)
             val right = bands.substringAfter(JamesDspBaseEngine.STEREO_GRAPHIC_EQ_SPLIT)
-            return withNativeHandle { JamesDspWrapper.setGraphicEqStereo(it, enable, left, right) } ?: false
+            return withNativeHandleExclusive { JamesDspWrapper.setGraphicEqStereo(it, enable, left, right) } ?: false
         }
 
-        return withNativeHandle { JamesDspWrapper.setGraphicEq(it, enable, bands) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setGraphicEq(it, enable, bands) } ?: false
     }
 
     override fun setGraphicEqStereoInternal(enable: Boolean, bandsLeft: String, bandsRight: String): Boolean {
@@ -375,11 +427,11 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
                 enable,
                 buildStereoGraphicEqPayload(bandsLeft, bandsRight))
 
-        return withNativeHandle { JamesDspWrapper.setGraphicEqStereo(it, enable, bandsLeft, bandsRight) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setGraphicEqStereo(it, enable, bandsLeft, bandsRight) } ?: false
     }
 
     override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
-        return withNativeHandle { JamesDspWrapper.setLiveprog(it, enable, name, script) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setLiveprog(it, enable, name, script) } ?: false
     }
 
     override fun setParametricEqCascade(
@@ -442,7 +494,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
 
         val bandList = me.timschneeberger.rootlessjamesdsp.model.DynamicEqBandList()
         bandList.addAll(bands)
-        return withNativeHandle {
+        return withNativeHandleExclusive {
             JamesDspWrapper.setDynamicEq(it,
                 enable && bands.isNotEmpty(),
                 sampleRate,
@@ -527,7 +579,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle {
+        return withNativeHandleExclusive {
             JamesDspWrapper.setLufsNormalizer(it, enable, sampleRate, targetLufs, maxGainDb, mode
             )
         } ?: false
@@ -549,7 +601,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle {
+        return withNativeHandleExclusive {
             JamesDspWrapper.setFetCompressor(it, enable, sampleRate, thresholdDb, ratio, attackMs, releaseMs, makeupDb
             )
         } ?: false
@@ -566,7 +618,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle { JamesDspWrapper.setViperClarity(it, enable, sampleRate, mode, gainDb) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setViperClarity(it, enable, sampleRate, mode, gainDb) } ?: false
     }
 
     override fun setFieldSurround(
@@ -575,7 +627,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         midImagePct: Double
     ): Boolean {
         if (handle == 0L) return false
-        return withNativeHandle { JamesDspWrapper.setFieldSurround(it, enable, strengthPct, midImagePct) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setFieldSurround(it, enable, strengthPct, midImagePct) } ?: false
     }
 
     override fun setViperAgc(
@@ -589,7 +641,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle { JamesDspWrapper.setViperAgc(it, enable, sampleRate, targetPct, maxBoostDb) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setViperAgc(it, enable, sampleRate, targetPct, maxBoostDb) } ?: false
     }
 
     override fun setCure(
@@ -602,7 +654,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle { JamesDspWrapper.setCure(it, enable, sampleRate, level) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.setCure(it, enable, sampleRate, level) } ?: false
     }
 
     override fun setTape(
@@ -622,7 +674,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             return false
         }
         if (handle == 0L) return false
-        return withNativeHandle {
+        return withNativeHandleExclusive {
             JamesDspWrapper.setTape(it, enable, sampleRate, wowPct, flutterPct,
                 saturationPct, biasPct, headBumpDb, mixPct
             )
@@ -682,17 +734,17 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     // EEL VM utilities
     override fun enumerateEelVariables(): ArrayList<EelVmVariable>
     {
-        return withNativeHandle { JamesDspWrapper.enumerateEelVariables(it) } ?: ArrayList()
+        return withNativeHandleExclusive { JamesDspWrapper.enumerateEelVariables(it) } ?: ArrayList()
     }
 
     override fun manipulateEelVariable(name: String, value: Float): Boolean
     {
-        return withNativeHandle { JamesDspWrapper.manipulateEelVariable(it, name, value) } ?: false
+        return withNativeHandleExclusive { JamesDspWrapper.manipulateEelVariable(it, name, value) } ?: false
     }
 
     override fun freezeLiveprogExecution(freeze: Boolean)
     {
-        withNativeHandle { JamesDspWrapper.freezeLiveprogExecution(it, freeze) }
+        withNativeHandleExclusive { JamesDspWrapper.freezeLiveprogExecution(it, freeze) }
     }
 
     companion object {

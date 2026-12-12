@@ -33,51 +33,45 @@ object AudioFlingerServiceDumpUtils {
         return cached
     }
 
-    private fun process(dump: String): List<Dataset>? {
-        // API 29
-        val tableHeadRegex = """session\s+pid\s+count""".toRegex()
-        val tableBodyRegex = """(\d+)\s+(\d+)\s+(\d+)""".toRegex()
-        // API 30+
-        val tableHeadRegex30 = """session\s+cnt\s+pid\s+uid\s+name""".toRegex()
-        val tableBodyRegex30 = """(\d+)\s+(\d+)\s+(\d+)\s+(\d+)""".toRegex()
+    private val tableHeadRegex = """session\s+pid\s+count""".toRegex()
+    private val tableBodyRegex = """(\d+)\s+(\d+)\s+(\d+)""".toRegex()
+    private val tableHeadRegex30 = """session\s+cnt\s+pid\s+uid\s+name""".toRegex()
+    private val tableBodyRegex30 = """(\d+)\s+(\d+)\s+(\d+)\s+(\d+)""".toRegex()
 
+    private fun process(dump: String): List<Dataset>? {
         val dataset = mutableListOf<Dataset>()
         var tableHeadApiVersion = 29
         var headerLine = Int.MIN_VALUE
         var lastLineIsTable = false
+        var index = 0
 
-        dump.lines().forEachIndexed { index, s ->
-            if(s.contains("Global session refs"))
-                headerLine = index
+        for (s in dump.lineSequence()) {
+            if (headerLine == Int.MIN_VALUE) {
+                if (s.contains("Global session refs")) {
+                    headerLine = index
+                }
+                index++
+                continue
+            }
 
-            // Look for table column titles after header
-            if(headerLine + 1 == index)
-            {
-                // Just to be safe, try to auto-detect rather than relying on platform version
+            // Look for table column titles immediately after header
+            if (headerLine + 1 == index) {
                 tableHeadApiVersion = when {
-                    tableHeadRegex30.containsMatchIn(s) -> {
-                        30
-                    }
-                    tableHeadRegex.containsMatchIn(s) -> {
-                        29
-                    }
+                    tableHeadRegex30.containsMatchIn(s) -> 30
+                    tableHeadRegex.containsMatchIn(s) -> 29
                     else -> {
                         Timber.e("Failed to determine table version. Table head: $s")
                         return null
                     }
                 }
                 Timber.d("Table version $tableHeadApiVersion")
-
                 lastLineIsTable = true
-            }
-            else if(lastLineIsTable)
-            {
+            } else if (lastLineIsTable) {
                 try {
-                    when(tableHeadApiVersion){
+                    when (tableHeadApiVersion) {
                         29 -> {
                             val match = tableBodyRegex.find(s)
-                            if(match != null){
-
+                            if (match != null) {
                                 val sid = match.groups[1]?.value?.toInt()
                                 val pid = match.groups[2]?.value?.toInt()
                                 if (sid != null && pid != null) {
@@ -85,40 +79,34 @@ object AudioFlingerServiceDumpUtils {
                                 } else {
                                     throw IndexOutOfBoundsException("sid=$sid; pid=$pid")
                                 }
-
-                            }
-                            else{
+                            } else {
                                 Timber.i("Unmatched table body pattern. Line: $s")
-                                lastLineIsTable = false
+                                break
                             }
                         }
                         30 -> {
                             val match = tableBodyRegex30.find(s)
-                            if(match != null){
+                            if (match != null) {
                                 val sid = match.groups[1]?.value?.toIntOrNull()
                                 val pid = match.groups[3]?.value?.toIntOrNull()
                                 val uid = match.groups[4]?.value?.toIntOrNull()
-                                if(sid != null && pid != null)
-                                {
+                                if (sid != null && pid != null) {
                                     dataset.add(Dataset(sid, pid, uid))
-                                }
-                                else
-                                {
+                                } else {
                                     throw IndexOutOfBoundsException("sid=$sid; uid=$uid; pid=$pid")
                                 }
-                            }
-                            else{
+                            } else {
                                 Timber.i("Unmatched table body pattern. Line: $s")
-                                lastLineIsTable = false
+                                break
                             }
                         }
                     }
-                }
-                catch (ex: IndexOutOfBoundsException) {
+                } catch (ex: IndexOutOfBoundsException) {
                     Timber.e("Incomplete table body pattern match. Line: $s")
                     Timber.e(ex)
                 }
             }
+            index++
         }
 
         Timber.d("Dump processed")

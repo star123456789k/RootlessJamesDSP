@@ -122,33 +122,78 @@ void ParametricEqProcessor::setEnabled(bool en)
 
 void ParametricEqProcessor::processInterleaved(float* data, size_t numFrames)
 {
-    if (!enabled.load(std::memory_order_acquire))
+    if (!enabled.load(std::memory_order_acquire) || numFrames == 0)
         return;
 
-    // processDeinterleaved() takes the single shared-chain snapshot used by
-    // this block; avoid a second atomic load and shared_ptr refcount update.
+    std::shared_ptr<ChainConfig> chain = std::atomic_load(&publishedChain);
+    if (!chain || chain->bands.empty())
+        return;
 
-    // Ensure temp buffers are large enough
-    if (tmpL.size() < numFrames)
-    {
-        tmpL.resize(numFrames);
-        tmpR.resize(numFrames);
-    }
+    std::vector<BandState>& bandStates = chain->bands;
+    const double preampLinear = chain->preampLinear;
+    const bool applyPreamp = (preampLinear != 1.0);
 
-    // Deinterleave
     for (size_t i = 0; i < numFrames; ++i)
     {
-        tmpL[i] = data[i * 2];
-        tmpR[i] = data[i * 2 + 1];
+        const size_t idx = i * 2;
+        double sampleL = data[idx];
+        double sampleR = data[idx + 1];
+
+        if (applyPreamp)
+        {
+            sampleL *= preampLinear;
+            sampleR *= preampLinear;
+        }
+
+        for (auto& band : bandStates)
+        {
+            if (!band.enabled)
+                continue;
+
+            if (band.isPreamp)
+            {
+                const double g = band.preampLinear;
+                switch (band.channelMode)
+                {
+                case PEQ_CHAN_BOTH:
+                    sampleL *= g;
+                    sampleR *= g;
+                    break;
+                case PEQ_CHAN_LEFT:
+                    sampleL *= g;
+                    break;
+                case PEQ_CHAN_RIGHT:
+                    sampleR *= g;
+                    break;
+                }
+                continue;
+            }
+
+            switch (band.channelMode)
+            {
+            case PEQ_CHAN_BOTH:
+                sampleL = band.bqL.process(sampleL);
+                sampleR = band.bqR.process(sampleR);
+                break;
+            case PEQ_CHAN_LEFT:
+                sampleL = band.bqL.process(sampleL);
+                break;
+            case PEQ_CHAN_RIGHT:
+                sampleR = band.bqR.process(sampleR);
+                break;
+            }
+        }
+
+        data[idx]     = (float)sampleL;
+        data[idx + 1] = (float)sampleR;
     }
 
-    processDeinterleaved(tmpL.data(), tmpR.data(), numFrames);
-
-    // Re-interleave
-    for (size_t i = 0; i < numFrames; ++i)
+    for (auto& band : bandStates)
     {
-        data[i * 2]     = tmpL[i];
-        data[i * 2 + 1] = tmpR[i];
+        if (!band.enabled || band.isPreamp)
+            continue;
+        band.bqL.removeDenormals();
+        band.bqR.removeDenormals();
     }
 }
 

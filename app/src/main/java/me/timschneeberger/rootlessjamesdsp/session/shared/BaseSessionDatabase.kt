@@ -81,10 +81,23 @@ abstract class BaseSessionDatabase(protected val context: Context) {
     protected abstract fun createSession(id: Int, uid: Int, packageName: String): IEffectSession?
     protected abstract fun onSessionRemoved(item: IEffectSession)
 
+    private val uidPackageCache = hashMapOf<Int, String>()
+
+    protected fun resolvePackageName(uid: Int): String? {
+        uidPackageCache[uid]?.let { return it }
+        val resolved = context.packageManager.getNameForUid(uid) ?: return null
+        if (uidPackageCache.size >= 256) {
+            uidPackageCache.clear()
+        }
+        uidPackageCache[uid] = resolved
+        return resolved
+    }
+
     fun destroy()
     {
         isDisposing = true
         clearSessions()
+        uidPackageCache.clear()
     }
 
     open fun setPaused(paused: Boolean) {
@@ -134,7 +147,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
         addedSessions.forEach next@ {
             val sid = it.key
             val data = it.value
-            val name = context.packageManager.getNameForUid(it.value.uid)
+            val name = resolvePackageName(it.value.uid)
             if (data.uid == myUid() || excludedPackages.contains(name)) {
                 Timber.d("Skipped session $sid due to package name $name ($data)")
                 return@next
@@ -234,7 +247,7 @@ abstract class BaseSessionDatabase(protected val context: Context) {
             addSession(
                 row.sid,
                 row.uid,
-                context.packageManager.getNameForUid(row.uid) ?: row.uid.toString()
+                resolvePackageName(row.uid) ?: row.uid.toString()
             )
             if (sessionList.containsKey(row.sid)) {
                 preAttachedSids.add(row.sid)

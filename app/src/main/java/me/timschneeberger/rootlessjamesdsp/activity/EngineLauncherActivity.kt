@@ -34,10 +34,17 @@ class EngineLauncherActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+
         if (isRoot()) {
             // Root
             RootAudioProcessorService.startServiceEnhanced(this)
-            finish()
+            finishSilently()
             return
         }
 
@@ -50,7 +57,7 @@ class EngineLauncherActivity : BaseActivity() {
 
             if (directMode || privilegedLoopback || (!forceCaptureRequest && !shouldCaptureNow)) {
                 RootlessAudioProcessorService.start(this, null)
-                finish()
+                finishSilently()
                 return
             }
 
@@ -59,7 +66,7 @@ class EngineLauncherActivity : BaseActivity() {
             if(app.mediaProjectionStartIntent != null && !SdkCheck.isUpsideDownCake) {
                 Timber.d("Reusing old projection token to start service")
                 RootlessAudioProcessorService.start(this, app.mediaProjectionStartIntent)
-                finish()
+                finishSilently()
                 return
             }
 
@@ -77,7 +84,7 @@ class EngineLauncherActivity : BaseActivity() {
                     Timber.w("Screen capture permission denied or cancelled")
                     sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
                 }
-                finish()
+                finishSilently()
             }
 
             try {
@@ -95,13 +102,23 @@ class EngineLauncherActivity : BaseActivity() {
                     capturePermissionLauncher.launch(captureIntent)
                 } else {
                     sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
-                    finish()
+                    finishSilently()
                 }
             } catch (ex: Exception) {
                 Timber.e(ex, "Failed to launch screen capture intent")
                 sendLocalBroadcast(Intent(Constants.ACTION_CAPTURE_PERMISSION_DENIED))
-                finish()
+                finishSilently()
             }
+        }
+    }
+
+    private fun finishSilently() {
+        finishAndRemoveTask()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 

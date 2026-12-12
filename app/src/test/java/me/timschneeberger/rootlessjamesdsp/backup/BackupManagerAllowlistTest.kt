@@ -21,6 +21,7 @@ class BackupManagerAllowlistTest {
         assertTrue(BackupManager.isKnownFile("Liveprog/script.eel"))
         assertTrue(BackupManager.isKnownFile("DDC/ddc.vdc"))
         assertTrue(BackupManager.isKnownFile("Presets/preset.tar"))
+        assertTrue(BackupManager.isKnownFile("blocked_apps.json"))
     }
 
     @Test

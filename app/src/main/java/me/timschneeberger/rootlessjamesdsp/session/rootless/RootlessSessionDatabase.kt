@@ -171,7 +171,7 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
             poolUid = predicted
         }
 
-        val name = context.packageManager.getNameForUid(predicted) ?: predicted.toString()
+        val name = resolvePackageName(predicted) ?: predicted.toString()
         // Один attach за опрос: создание эффекта ~50-100 мс на Looper-потоке.
         // Окно до следующего ролика — секунды, нескольких опросов хватает
         var attached = 0
@@ -298,7 +298,7 @@ class RootlessSessionDatabase(context: Context) : BaseSessionDatabase(context) {
         }
         if (sessionList.containsKey(sid)) return false
 
-        val name = context.packageManager.getNameForUid(uid)
+        val name = resolvePackageName(uid)
         if (name != null && excludedPackages.contains(name)) {
             Timber.d("[SPL] fast-path skip sid=$sid: package excluded ($name)")
             return false
