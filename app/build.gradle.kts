@@ -14,7 +14,12 @@ plugins {
 
 android {
 
-    val SUPPORTED_ABIS = setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    val abiFilterProp = (findProperty("abiFilter") as? String)?.trim().orEmpty()
+    val SUPPORTED_ABIS = if (abiFilterProp.isNotEmpty()) {
+        abiFilterProp.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    } else {
+        setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+    }
     compileSdk = AndroidConfig.compileSdk
     project.setProperty("archivesBaseName", "RootlessJamesDSP-v${AndroidConfig.versionName}")
 
@@ -40,8 +45,10 @@ android {
             }
         }
 
-        ndk {
-            abiFilters += SUPPORTED_ABIS
+        if (SUPPORTED_ABIS.size > 1) {
+            ndk {
+                abiFilters += SUPPORTED_ABIS
+            }
         }
     }
 
@@ -163,7 +170,7 @@ android {
             isEnable = true
             reset()
             include(*SUPPORTED_ABIS.toTypedArray())
-            isUniversalApk = true
+            isUniversalApk = SUPPORTED_ABIS.size > 1
         }
     }
 
