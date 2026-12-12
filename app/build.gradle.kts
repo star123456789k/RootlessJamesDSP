@@ -104,8 +104,13 @@ android {
 
     // The bench variant only exists for on-device performance A/B; Firebase is not
     // wired up for the extra application id, so skip google-services processing for it.
+    // Also skip Google Services and Crashlytics tasks when google-services.json is absent
+    // (e.g. forks / CI pushes where Firebase credentials are omitted).
+    val hasGoogleServicesJson = file("google-services.json").exists()
     tasks.matching {
-        it.name.startsWith("process") && it.name.endsWith("GoogleServices") && it.name.contains("Bench")
+        (it.name.startsWith("process") && it.name.endsWith("GoogleServices") &&
+            (it.name.contains("Bench") || !hasGoogleServicesJson)) ||
+            (!hasGoogleServicesJson && it.name.contains("Crashlytics"))
     }.configureEach {
         enabled = false
     }
@@ -208,13 +213,15 @@ android {
 
 // Hooks to upload native symbols to crashlytics automatically
 afterEvaluate {
-    getTasksByName("bundleRootlessFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
-    getTasksByName("bundleRootFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
-    getTasksByName("assembleRootlessFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
-    getTasksByName("assembleRootFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
+    if (file("google-services.json").exists()) {
+        getTasksByName("bundleRootlessFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
+        getTasksByName("bundleRootFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
+        getTasksByName("assembleRootlessFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
+        getTasksByName("assembleRootFullRelease", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
 
-    getTasksByName("assembleRootlessFullPreview", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
-    getTasksByName("assembleRootFullPreview", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
+        getTasksByName("assembleRootlessFullPreview", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootlessFullRelease")
+        getTasksByName("assembleRootFullPreview", false).firstOrNull()?.finalizedBy("uploadCrashlyticsSymbolFileRootFullRelease")
+    }
 }
 
 dependencies {

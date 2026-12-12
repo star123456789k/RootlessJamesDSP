@@ -46,6 +46,20 @@ jobs:
             echo "BUILD_TYPE=preview" >> $GITHUB_ENV
           fi
 
+      - name: Ensure signing keystore exists
+        run: |
+          if [ ! -f keystore/release.jks ]; then
+            echo "keystore/release.jks missing; generating fallback keystore"
+            mkdir -p keystore
+            keytool -genkeypair -v \
+              -keystore keystore/release.jks \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Gradle build (Rootless arm64-v8a only)
         run: |
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
