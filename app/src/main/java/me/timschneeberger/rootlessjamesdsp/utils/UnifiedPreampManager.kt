@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
 import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
@@ -325,12 +326,12 @@ object UnifiedPreampManager {
             mergedBands.addAll(squigBands)
         }
 
-        val sr = if (sampleRate.isFinite() && sampleRate > 0.0) {
-            sampleRate
-        } else if (cachedIrSampleRate > 0) {
-            cachedIrSampleRate.toDouble()
-        } else {
-            48000.0
+        val engineRate = (context.applicationContext as? MainApplication)?.engineSampleRate?.toDouble()
+        val sr = when {
+            sampleRate.isFinite() && sampleRate > 0.0 -> sampleRate
+            engineRate != null && engineRate.isFinite() && engineRate > 0.0 -> engineRate
+            cachedIrSampleRate > 0 -> cachedIrSampleRate.toDouble()
+            else -> 48000.0
         }
 
         val srInt = sr.roundToInt().coerceAtLeast(1)
@@ -407,7 +408,7 @@ object UnifiedPreampManager {
 
     fun recalculateFromPrefs(
         context: Context,
-        sampleRate: Double = 48000.0,
+        sampleRate: Double = 0.0,
         forceAutoApply: Boolean = false,
         broadcast: Boolean = true,
     ): Float {

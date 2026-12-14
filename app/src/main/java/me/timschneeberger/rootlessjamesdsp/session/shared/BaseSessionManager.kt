@@ -113,12 +113,12 @@ abstract class BaseSessionManager(protected val context: Context) : DumpManager.
             captureGapPollJob = pollingScope.launch {
                 try {
                     var elapsed = 0L
-                    while (captureGapActive && elapsed < 8_000L) {
+                    while (captureGapActive && elapsed < 6_000L) {
                         refsDeathCheckOnce()
                         // Первая секунда тишины — окно смерти/создания трека
                         // (перелистывание лент): refs-опрос частый, чтобы
                         // упредить первый сэмпл нового трека, дальше — экономно
-                        val step = if (elapsed < 1_200L) 150L else 400L
+                        val step = if (elapsed < 1_500L) 300L else 600L
                         delay(step)
                         elapsed += step
                     }

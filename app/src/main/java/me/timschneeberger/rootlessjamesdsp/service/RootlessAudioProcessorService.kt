@@ -28,6 +28,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -1270,6 +1271,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 } catch (ex: Exception) {
                     Timber.w("Failed to set URGENT_AUDIO priority: ${ex.message}")
                 }
+                val adpfTargetWorkNanos = (readFrames * 500_000_000L / sampleRate)
+                    .coerceIn(5_000_000L, 40_000_000L)
+                val performanceHintSession: PerformanceHintManager.Session? =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching {
+                            getSystemService(PerformanceHintManager::class.java)
+                                ?.createHintSession(intArrayOf(Process.myTid()), adpfTargetWorkNanos)
+                        }.onFailure {
+                            Timber.w(it, "Failed to create ADPF PerformanceHintSession")
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                if (performanceHintSession != null) {
+                    Timber.i("ADPF PerformanceHintSession active (tid=${Process.myTid()}, target=${adpfTargetWorkNanos / 1_000_000L}ms)")
+                }
                 // Rebuilding the processing pipeline must not overwrite the current
                 // session-aware notification with a false "idle" state.
                 if (loopbackCapture) {
@@ -1291,11 +1308,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     .allocateDirect(readSamples * Int.SIZE_BYTES)
                     .order(ByteOrder.nativeOrder())
 
-                // Pre-allocated silence chunks for ~100ms AudioTrack pre-fill before play(),
+                // Pre-allocated silence chunks for ~150ms AudioTrack pre-fill before play(),
                 // giving real buffered headroom against app-switch CPU/GC spikes with zero
                 // heap allocations inside the audio loop.
                 val prefillFrames = minOf(
-                    sampleRate / 10,
+                    (sampleRate * 3) / 20,
                     (track.bufferSizeInFrames / 2).coerceAtLeast(0),
                 )
                 val prefillShortChunk = ShortArray(PREFILL_CHUNK_FRAMES * 2)
@@ -1558,6 +1575,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 tracer.onTrackStarted()
                             }
                             // Process only the actually read stereo samples (never stale buffer tails)
+                            val workStartNs = if (performanceHintSession != null) System.nanoTime() else 0L
                             val nonFiniteCount = engine.processInt16(shortBuffer, shortBuffer, 0, validSamples)
                             if (nonFiniteCount > 0) {
                                 Timber.e("DSP (PCM16) produced $nonFiniteCount non-finite sample(s); muting block and resetting engine")
@@ -1579,6 +1597,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 fadeTotalFrames,
                             )
                             tracer.onProcessed()
+                            if (performanceHintSession != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val workDurNs = (System.nanoTime() - workStartNs).coerceAtLeast(1L)
+                                try {
+                                    performanceHintSession.reportActualWorkDuration(workDurNs)
+                                } catch (_: Throwable) {
+                                }
+                            }
                             val written = writeShortOutput(
                                 track,
                                 outputFormat.encoding,
@@ -1696,6 +1721,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 tracer.onTrackStarted()
                             }
                             // Process only the actually read stereo samples (never stale buffer tails)
+                            val workStartNs = if (performanceHintSession != null) System.nanoTime() else 0L
                             engine.processFloat(floatBuffer, floatBuffer, 0, validSamples)
                             val nonFiniteCount = AudioOutputGuard.sanitizeFloatBlock(floatBuffer, validSamples)
                             if (nonFiniteCount > 0) {
@@ -1718,6 +1744,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 fadeTotalFrames,
                             )
                             tracer.onProcessed()
+                            if (performanceHintSession != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val workDurNs = (System.nanoTime() - workStartNs).coerceAtLeast(1L)
+                                try {
+                                    performanceHintSession.reportActualWorkDuration(workDurNs)
+                                } catch (_: Throwable) {
+                                }
+                            }
                             val written = writeFloatOutput(
                                 track,
                                 outputFormat.encoding,
@@ -1759,6 +1792,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     stopSelf()
                 }
             } finally {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { performanceHintSession?.close() }
+                }
                 // Clean up recorder and track — только ресурсы этого поколения (BUG-02)
                 if(!loopbackCapture && recorder?.state != AudioRecord.STATE_UNINITIALIZED) {
                     runCatching { recorder?.stop() }
@@ -2688,8 +2724,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             encoding,
         ).coerceAtLeast(0)
         val frameSizeInBytes = 2 * bytesPerSample(encoding)
-        val recordBufferSize = alignToFrameSize(
+        val minRecordDurationBytes = (sampleRate * 4 / 25) * frameSizeInBytes // >= 160 ms
+        val maxRecordDurationBytes = maxOf((sampleRate * 3 / 10) * frameSizeInBytes, minimumBufferSize * 3) // <= 300 ms
+        val fallbackRecordBufferSize = alignToFrameSize(
             maxOf(bufferSizeBytes, minimumBufferSize),
+            frameSizeInBytes,
+        )
+        val generousRecordBufferSize = alignToFrameSize(
+            maxOf(bufferSizeBytes * 2, minimumBufferSize * 3, minRecordDurationBytes)
+                .coerceAtMost(maxRecordDurationBytes),
             frameSizeInBytes,
         )
 
@@ -2775,13 +2818,43 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             Timber.d("buildAudioRecord: Excluded UIDs: ${excluded.joinToString("; ")}")
         }
 
-        val record = AudioRecord.Builder()
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(recordBufferSize)
-            .setAudioPlaybackCaptureConfig(configBuilder.build())
-            .build()
+        val captureConfig = configBuilder.build()
+        fun tryBuildRecord(sizeBytes: Int): AudioRecord? {
+            var candidate: AudioRecord? = null
+            return try {
+                candidate = AudioRecord.Builder()
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(sizeBytes)
+                    .setAudioPlaybackCaptureConfig(captureConfig)
+                    .build()
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    candidate
+                } else {
+                    runCatching { candidate.release() }
+                    null
+                }
+            } catch (ex: Exception) {
+                runCatching { candidate?.release() }
+                Timber.w(ex, "Failed to build AudioRecord with bufferSize=$sizeBytes")
+                null
+            }
+        }
+
+        val generousCandidate = tryBuildRecord(generousRecordBufferSize)
+        val requestedBytes: Int
+        val record = if (generousCandidate != null) {
+            requestedBytes = generousRecordBufferSize
+            generousCandidate
+        } else {
+            requestedBytes = fallbackRecordBufferSize
+            AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(fallbackRecordBufferSize)
+                .setAudioPlaybackCaptureConfig(captureConfig)
+                .build()
+        }
         Timber.i(
-            "Built AudioRecord: requestedBytes=$recordBufferSize, minBytes=$minimumBufferSize, " +
+            "Built AudioRecord: requestedBytes=$requestedBytes, minBytes=$minimumBufferSize, " +
                 "actualFrames=${record.bufferSizeInFrames}, frameBytes=$frameSizeInBytes"
         )
         return record
