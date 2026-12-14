@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.PermissionExtensions.hasRecordPermission
@@ -58,35 +60,45 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private var reportedProcessingSampleRate: Int? = null
     private var convolverStatusUpdater: (() -> Unit)? = null
     private var applyingVoiceIsolationPreset = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var hasPendingPrefUpdate = false
+    private val prefUpdateRunnable = Runnable {
+        hasPendingPrefUpdate = false
+        context?.sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
+    }
 
     private val listener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
             convolverStatusUpdater?.invoke()
 
+            val ctx = context ?: return@OnSharedPreferenceChangeListener
             // Squig Live: sync key_squig_enable → key_squig_peq_enable so the
-            // toggle on the main card actually controls the DSP engine.
-            if (key == context?.resources?.getString(R.string.key_squig_enable)) {
+            // toggle on the main card actually controls the DSP engine without triple-broadcasting.
+            if (key == ctx.resources.getString(R.string.key_squig_enable)) {
                 val enabled = preferenceManager.sharedPreferences
                     ?.getBoolean(key, false) ?: false
+                val peqEnableKey = ctx.resources.getString(R.string.key_squig_peq_enable)
                 @Suppress("DEPRECATION")
-                val squigPrefs = context?.getSharedPreferences(
+                val squigPrefs = ctx.getSharedPreferences(
                     Constants.PREF_SQUIG, Context.MODE_MULTI_PROCESS
                 )
-                squigPrefs?.edit()
-                    ?.putBoolean(
-                        context!!.resources.getString(R.string.key_squig_peq_enable),
-                        enabled
-                    )?.apply()
-                context?.sendLocalBroadcast(Intent(Constants.ACTION_SQUIG_PEQ_CHANGED))
+                if (squigPrefs.getBoolean(peqEnableKey, !enabled) != enabled) {
+                    squigPrefs.edit().putBoolean(peqEnableKey, enabled).apply()
+                }
+                ctx.sendLocalBroadcast(Intent(Constants.ACTION_SQUIG_PEQ_CHANGED))
+                return@OnSharedPreferenceChangeListener
             }
+
+            hasPendingPrefUpdate = true
+            mainHandler.removeCallbacks(prefUpdateRunnable)
+            mainHandler.postDelayed(prefUpdateRunnable, 30L)
 
             // Voice Isolation: moving a slider away from a preset's endpoints switches the
             // preset selector to Custom (a preset application sets the flag and is skipped).
             if (!applyingVoiceIsolationPreset &&
-                (key == context?.resources?.getString(R.string.key_voice_isolation_reduction) ||
-                        key == context?.resources?.getString(R.string.key_voice_isolation_voice_reduction) ||
-                        key == context?.resources?.getString(R.string.key_voice_isolation_boost))) {
+                (key == ctx.resources.getString(R.string.key_voice_isolation_reduction) ||
+                        key == ctx.resources.getString(R.string.key_voice_isolation_voice_reduction) ||
+                        key == ctx.resources.getString(R.string.key_voice_isolation_boost))) {
                 syncVoiceIsolationPresetSelection()
             }
         }
@@ -934,6 +946,11 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(prefUpdateRunnable)
+        if (hasPendingPrefUpdate) {
+            hasPendingPrefUpdate = false
+            context?.sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
+        }
         convolverStatusUpdater = null
         super.onDestroy()
         requireContext().unregisterLocalReceiver(receiver)

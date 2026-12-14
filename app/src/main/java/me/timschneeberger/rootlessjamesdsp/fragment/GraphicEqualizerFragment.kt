@@ -431,12 +431,11 @@ class GraphicEqualizerFragment : Fragment() {
             getString(if(collapsed) R.string.geq_preview else R.string.geq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_GEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_geq_nodes), adapter.nodes.serialize())
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_GRAPHIC_EQ_CHANGED))
     }
 

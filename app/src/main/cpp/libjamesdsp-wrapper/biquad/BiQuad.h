@@ -173,6 +173,31 @@ public:
             std::isfinite(a[2]) && std::isfinite(a[3]);
     }
 
+    inline void getState(double& ox1, double& ox2, double& oy1, double& oy2) const
+    {
+        ox1 = x1;
+        ox2 = x2;
+        oy1 = y1;
+        oy2 = y2;
+    }
+
+    inline void setState(double ix1, double ix2, double iy1, double iy2)
+    {
+        x1 = ix1;
+        x2 = ix2;
+        y1 = iy1;
+        y2 = iy2;
+    }
+
+    inline bool isStateFinite() const
+    {
+        return std::isfinite(x1) && std::isfinite(x2) &&
+            std::isfinite(y1) && std::isfinite(y2);
+    }
+
+    inline double getA0() const { return a0; }
+    inline const double* getA() const { return a; }
+
     double gainAt(double freq, double srate)
     {
         double omega = 2 * M_PI * freq / srate;

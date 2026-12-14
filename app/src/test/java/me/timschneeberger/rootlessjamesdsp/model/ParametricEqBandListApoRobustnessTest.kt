@@ -151,4 +151,38 @@ class ParametricEqBandListApoRobustnessTest {
         }
         assertFalse(reimported.isEmpty())
     }
+
+    @Test
+    fun `extended APO syntax parses LPQ, BW Oct, inline comments, OFF filters, and multiple Preamps`() {
+        val apo = """
+            Preamp: -2.0 dB
+            Preamp: +1.0 dB # combined net -1.0 dB
+            Filter 1: ON LPQ Fc 80 Hz Q 0.707
+            Filter 2: ON HPQ Fc 35 Hz
+            Filter 3: ON NO Fc 5000 Hz Q 10
+            Filter 4: ON PK Fc 1000 Hz Gain +3.5 dB BW Oct 1.0 # + sign and BW Oct
+            Filter 5: ON LS 6dB Fc 120 Hz Gain +2.5 dB
+            Filter 6: OFF PK Fc 500 Hz Gain 8.0 dB Q 2.0 # should be ignored
+            GraphicEQ: 25 0; 1000 2
+        """.trimIndent()
+
+        val bands = ParametricEqBandList()
+        val result = bands.fromApoString(apo)
+
+        assertEquals(-1.0, result.preampDb, 0.01)
+        assertEquals(1, result.skippedFilters)
+        assertEquals(0, result.problematicFilters)
+        assertEquals(5, bands.size)
+        assertEquals(ParametricEqFilterType.LOW_PASS, bands[0].filterType)
+        assertEquals(0.707, bands[0].q, 0.001)
+        assertEquals(ParametricEqFilterType.HIGH_PASS, bands[1].filterType)
+        assertEquals(0.7071, bands[1].q, 0.001)
+        assertEquals(ParametricEqFilterType.NOTCH, bands[2].filterType)
+        assertEquals(10.0, bands[2].q, 0.01)
+        assertEquals(ParametricEqFilterType.PEAKING, bands[3].filterType)
+        assertEquals(3.5, bands[3].gain, 0.01)
+        assertEquals(1.4142, bands[3].q, 0.01)
+        assertEquals(ParametricEqFilterType.LOW_SHELF, bands[4].filterType)
+        assertEquals(2.5, bands[4].gain, 0.01)
+    }
 }

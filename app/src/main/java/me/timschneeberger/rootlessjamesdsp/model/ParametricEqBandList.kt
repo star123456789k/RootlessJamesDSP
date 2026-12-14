@@ -132,18 +132,30 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
         // null: the current Channel selection contains neither L nor R
         var channel: ParametricEqChannel? = ParametricEqChannel.LEFT_RIGHT
 
-        val filterRegex = Regex(
-            """Filter\s+\d+:\s+ON\s+(\S+)\s+Fc\s+([\d.]+)\s+Hz\s+Gain\s+([-\d.]+)\s+dB\s+Q\s+([\d.]+)(?:\s+Channel\s+([LR]))?""",
+        val filterHeaderRegex = Regex(
+            """^Filter\s+\d+:\s+(ON|OFF)\s+(\S+)(.*)$""",
             RegexOption.IGNORE_CASE
         )
-        val preampRegex = Regex(
-            """Preamp:\s*([-\d.]+)\s*dB""",
+        val shelfSlopeRegex = Regex(
+            """^(Filter\s+\d+:\s+(?:ON|OFF)\s+)(LS|HS)\s+(6|12)\s*dB(\b.*)$""",
             RegexOption.IGNORE_CASE
+        )
+        val fcRegex = Regex("""(?:^|\s)Fc\s+([+-]?[\d.]+)\s+Hz(?:\s|$)""", RegexOption.IGNORE_CASE)
+        val gainRegex = Regex("""(?:^|\s)Gain\s+([+-]?[\d.]+)\s+dB(?:\s|$)""", RegexOption.IGNORE_CASE)
+        val qRegex = Regex("""(?:^|\s)Q\s+([+-]?[\d.]+)(?:\s|$)""", RegexOption.IGNORE_CASE)
+        val bwRegex = Regex("""(?:^|\s)BW\s+Oct\s+([+-]?[\d.]+)(?:\s|$)""", RegexOption.IGNORE_CASE)
+        val channelSuffixRegex = Regex("""(?:^|\s)Channel\s+([LR])(?:\s|$)""", RegexOption.IGNORE_CASE)
+        val preampRegex = Regex(
+            """Preamp:\s*([+-]?[\d.]+)\s*dB""",
+            RegexOption.IGNORE_CASE
+        )
+        val unsupportedDirectives = listOf(
+            "GraphicEQ:", "Convolution:", "Include:", "Stage:", "Copy:", "Device:", "Eval:"
         )
 
-        for (line in text.lines()) {
-            val trimmed = line.trim()
-            if (trimmed.isBlank() || trimmed.startsWith("#")) {
+        for (rawLine in text.lines()) {
+            val trimmed = rawLine.substringBefore('#').trim()
+            if (trimmed.isBlank()) {
                 continue
             }
 
@@ -152,30 +164,59 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 continue
             }
 
-            // Parse preamp line
+            // Parse preamp line (accumulate L+R; emit PREAMP band when scoped to L or R)
             if (trimmed.startsWith("Preamp", ignoreCase = true)) {
                 val preampMatch = preampRegex.find(trimmed)
                 if (preampMatch != null) {
-                    preampDb = preampMatch.groupValues[1].toDoubleOrNull() ?: 0.0
-                    // Clamp to valid range
-                    preampDb = preampDb.coerceIn(-30.0, 0.0)
+                    val parsed = preampMatch.groupValues[1].toDoubleOrNull()
+                    if (parsed != null && parsed.isFinite()) {
+                        if (channel == ParametricEqChannel.LEFT_RIGHT) {
+                            preampDb = (preampDb + parsed).coerceIn(-30.0, 15.0)
+                        } else if (channel != null) {
+                            this.add(
+                                ParametricEqBand(
+                                    1000.0,
+                                    parsed.coerceIn(-30.0, 15.0),
+                                    1.0,
+                                    ParametricEqFilterType.PREAMP,
+                                    channel
+                                )
+                            )
+                        }
+                    }
                 } else {
                     Timber.d("fromApoString: could not parse preamp line: $trimmed")
                 }
                 continue
             }
 
-            val match = filterRegex.find(trimmed)
-            if (match == null) {
+            if (unsupportedDirectives.any { trimmed.startsWith(it, ignoreCase = true) }) {
+                Timber.d("fromApoString: unsupported EqualizerAPO directive, skipping: $trimmed")
+                skipped++
+                continue
+            }
+
+            val normalized = shelfSlopeRegex.replace(trimmed) { mr ->
+                "${mr.groupValues[1]}${mr.groupValues[2]}${mr.groupValues[3]}${mr.groupValues[4]}"
+            }
+            val headerMatch = filterHeaderRegex.find(normalized)
+            if (headerMatch == null) {
                 Timber.d("fromApoString: skipping unrecognized line: $trimmed")
                 continue
             }
 
-            val typeStr = match.groupValues[1]
-            val freq = match.groupValues[2].toDoubleOrNull() ?: continue
-            val gain = match.groupValues[3].toDoubleOrNull() ?: continue
-            val q = match.groupValues[4].toDoubleOrNull() ?: continue
-            val channelStr = match.groupValues.getOrNull(5)
+            val stateStr = headerMatch.groupValues[1]
+            if (stateStr.equals("OFF", ignoreCase = true)) {
+                continue
+            }
+
+            val typeStr = headerMatch.groupValues[2]
+            val rest = headerMatch.groupValues[3]
+            val fcMatch = fcRegex.find(rest)
+            if (fcMatch == null) {
+                Timber.d("fromApoString: missing Fc on filter line: $trimmed")
+                continue
+            }
 
             val filterType = ParametricEqFilterType.fromApoLabel(typeStr)
             if (filterType == null) {
@@ -184,6 +225,49 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 continue
             }
 
+            val freq = fcMatch.groupValues[1].toDoubleOrNull() ?: continue
+            val gainMatch = gainRegex.find(rest)
+            val gain = if (gainMatch != null) {
+                gainMatch.groupValues[1].toDoubleOrNull() ?: continue
+            } else {
+                when (filterType) {
+                    ParametricEqFilterType.LOW_PASS,
+                    ParametricEqFilterType.HIGH_PASS,
+                    ParametricEqFilterType.BAND_PASS,
+                    ParametricEqFilterType.NOTCH,
+                    ParametricEqFilterType.ALL_PASS -> 0.0
+                    else -> {
+                        Timber.d("fromApoString: missing Gain for $typeStr: $trimmed")
+                        continue
+                    }
+                }
+            }
+
+            val qMatch = qRegex.find(rest)
+            val bwMatch = if (qMatch == null) bwRegex.find(rest) else null
+            val q = when {
+                qMatch != null -> qMatch.groupValues[1].toDoubleOrNull() ?: continue
+                bwMatch != null -> {
+                    val bw = bwMatch.groupValues[1].toDoubleOrNull() ?: continue
+                    if (!bw.isFinite() || bw <= 0.0) bw
+                    else 1.0 / (2.0 * kotlin.math.sinh(kotlin.math.ln(2.0) / 2.0 * bw))
+                }
+                else -> when (filterType) {
+                    ParametricEqFilterType.LOW_PASS,
+                    ParametricEqFilterType.HIGH_PASS,
+                    ParametricEqFilterType.LOW_SHELF,
+                    ParametricEqFilterType.HIGH_SHELF -> 0.70710678
+                    ParametricEqFilterType.BAND_PASS,
+                    ParametricEqFilterType.NOTCH,
+                    ParametricEqFilterType.ALL_PASS -> 1.41421356
+                    else -> {
+                        Timber.d("fromApoString: missing Q for $typeStr: $trimmed")
+                        continue
+                    }
+                }
+            }
+
+            val channelStr = channelSuffixRegex.find(rest)?.groupValues?.getOrNull(1)
             // A " Channel L" suffix on the filter line comes from files exported by older versions
             val bandChannel = if (!channelStr.isNullOrEmpty()) ParametricEqChannel.fromApoLabel(channelStr) else channel
             if (bandChannel == null) {

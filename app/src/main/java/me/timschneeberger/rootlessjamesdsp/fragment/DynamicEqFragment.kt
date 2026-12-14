@@ -368,12 +368,11 @@ class DynamicEqFragment : Fragment() {
             getString(if (collapsed) R.string.dyneq_preview else R.string.dyneq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_DYNAMICEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_dynamiceq_bands), adapter.bands.serialize())
-            .commit()
+            .apply()
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
     }
 

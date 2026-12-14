@@ -1,28 +1,21 @@
 /*
  * ParametricEqProcessor — time-domain biquad cascade for RootlessJamesDSP.
  *
- * Uses the ported BiQuad logic from EqualizerAPO to process audio directly
- * in the time domain (not via FFT magnitude approximation like the existing
- * GraphicEQ-based PEQ path).
- *
- * Features:
- *  - All 8 RBJ biquad filter types (Peaking, Low/High-pass, Band-pass,
- *    Low/High-shelf, Notch, All-pass)
- *  - Per-band channel routing: L+R (both), L only, R only
- *  - Unlimited number of bands (dynamically allocated)
- *  - Per-band enable/disable
- *  - Preamp gain
+ * Uses the ported BiQuad math from EqualizerAPO with:
+ *  - Lock-free 4-slot hazard buffer swap (zero allocations/free/mutex on audio thread)
+ *  - Matching delay-line state preservation + 64-frame click-free crossfade on updates
+ *  - Band-first ARM64 NEON float64x2_t vectorization for stereo L+R bands
  */
 
 #pragma once
 
 #include "BiQuad.h"
+#include <array>
 #include <atomic>
-#include <vector>
-#include <cstdint>
 #include <cstddef>
-#include <memory>
-#include <string>
+#include <cstdint>
+#include <mutex>
+#include <vector>
 
 // Filter type codes (match Kotlin ParametricEqFilterType enum codes)
 enum ParametricEqFilterType : int
@@ -41,7 +34,7 @@ enum ParametricEqFilterType : int
 // Channel routing modes
 enum ParametricEqChannelMode : int
 {
-    PEQ_CHAN_BOTH = 0, // L+R
+    PEQ_CHAN_BOTH  = 0, // L+R
     PEQ_CHAN_LEFT  = 1, // L only
     PEQ_CHAN_RIGHT = 2, // R only
 };
@@ -81,57 +74,56 @@ public:
     ~ParametricEqProcessor();
 
     // Reconfigure the entire band chain. Call from config thread only.
-    // sampleRate: current DSP sample rate
-    // bands: array of band configs
-    // count: number of bands
-    // preampDb: global preamp gain in dB
     void configure(double sampleRate, const ParametricEqBandConfig* bands, size_t count, double preampDb);
 
-    // Enable/disable the entire PEQ
     void setEnabled(bool enabled);
-
     bool isEnabled() const { return enabled.load(std::memory_order_acquire); }
 
-    // Process interleaved stereo float audio in-place.
-    // Each frame is [L, R]. n = number of frames (not samples).
-    // This is called AFTER the main JamesDSP chain, on the interleaved output.
+    // Process interleaved stereo float audio in-place (numFrames = stereo frames).
     void processInterleaved(float* data, size_t numFrames);
 
     // Process deinterleaved stereo float audio in-place.
-    // left/right arrays of length numFrames.
     void processDeinterleaved(float* left, float* right, size_t numFrames);
 
 private:
-    // Internal per-band state: separate BiQuad instances for L and R
+    static constexpr int kNumSlots = 4;
+    static constexpr size_t kCrossfadeFrames = 64;
+
     struct BandState
     {
         BiQuad bqL;
         BiQuad bqR;
-        int channelMode;  // PEQ_CHAN_BOTH / LEFT / RIGHT
-        bool enabled;
-        bool isPreamp;        // true for PEQ_PREAMP bands (flat gain, no biquad)
-        double preampLinear;  // linear gain = 10^(gain/20) for preamp bands
+        int filterType = PEQ_PEAKING;
+        int channelMode = PEQ_CHAN_BOTH;
+        bool enabled = true;
+        bool isPreamp = false;
+        double preampLinear = 1.0;
     };
 
-    // Immutable-after-publish band chain. configure() builds a fresh chain and
-    // publishes it via std::atomic_store; the audio thread takes a shared
-    // reference per block (std::atomic_load), so a reconfigure during playback
-    // can never free or tear the chain being processed. Biquad state inside a
-    // published chain is touched only by the (single) audio thread.
-    struct ChainConfig
+    struct ChainSlot
     {
         std::vector<BandState> bands;
-        double preampLinear;
+        double preampLinear = 1.0;
     };
-    std::shared_ptr<ChainConfig> publishedChain;
 
-    std::atomic<bool> enabled;
-    double sampleRate;  // config thread only
+    // 4-slot lock-free triple/hazard buffer: at most 3 slots are ever pinned
+    // (publishedSlot, audioActiveSlot, audioPrevSlot), so configMutex writers
+    // always find a disjoint 4th slot without touching RT-thread state or freeing memory.
+    ChainSlot slots[kNumSlots];
+    std::atomic<int> publishedSlot{0};
+    std::atomic<int> audioActiveSlot{-1};
+    std::atomic<int> audioPrevSlot{-1};
+    std::mutex configMutex;
 
-    // Temp buffers for deinterleaved processing (audio thread only)
-    std::vector<float> tmpL;
-    std::vector<float> tmpR;
+    std::atomic<bool> enabled{false};
+    double sampleRate{48000.0}; // config thread only
 
-    void processChannel(double& x1, double& x2, double& y1, double& y2,
-                        const BandState& band, double sample);
+    // Audio-thread-only scratch buffers (pre-allocated in constructor)
+    std::vector<double> stereoBuf;
+    std::array<double, kCrossfadeFrames * 2> xfadeBuf{};
+
+    void copyMatchingStates(const ChainSlot& prevSlot, ChainSlot& currSlot);
+    void processSlotInterleaved(ChainSlot& slot, double* buf, size_t numFrames);
+    int acquireAudioSlot();
+    void releaseAudioSlot(int slotIdx);
 };

@@ -9,6 +9,8 @@ import android.content.res.Configuration
 import android.content.res.Configuration.ORIENTATION_LANDSCAPE
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -45,6 +47,10 @@ class ParametricEqualizerFragment : Fragment() {
     private val adapter: ParametricEqBandAdapter
         get() = binding.bandList.adapter as ParametricEqBandAdapter
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingBandSave = false
+    private var pendingPreampSaveValue: Float? = null
+    private val flushSavesRunnable = Runnable { flushPendingSaves() }
     private var surfaceClipping = false
     private var editorBandBackup: ParametricEqBand? = null
     private var editorBandUuid: UUID? = null
@@ -137,6 +143,7 @@ class ParametricEqualizerFragment : Fragment() {
     }
 
     override fun onDestroy() {
+        flushPendingSaves()
         requireContext().unregisterLocalReceiver(broadcastReceiver)
         super.onDestroy()
     }
@@ -468,6 +475,7 @@ class ParametricEqualizerFragment : Fragment() {
             Timber.d("onStop: discarding unsaved changes")
             editorDiscard()
         }
+        flushPendingSaves()
         super.onStop()
     }
 
@@ -587,25 +595,53 @@ class ParametricEqualizerFragment : Fragment() {
     }
 
     private fun save() {
-        requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
-            .edit()
-            .putString(getString(R.string.key_peq_bands), adapter.bands.serialize())
-            .apply()
-        val updatedPreamp = UnifiedPreampManager.recalculateFromPrefs(
-            requireContext(),
-            outputSampleRate(),
-            broadcast = true,
-        )
-        binding.preampInput.setValueSilently(updatedPreamp)
-        binding.equalizerSurface.setPreampDb(updatedPreamp.toDouble())
-        updatePreampWarningState(updatedPreamp)
-        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
+        pendingBandSave = true
+        scheduleDebouncedSave()
     }
 
     private fun savePreamp() {
-        val preampDb = binding.preampInput.value
-        UnifiedPreampManager.setPreampDb(requireContext(), preampDb, broadcast = true)
-        updatePreampWarningState(preampDb)
+        pendingPreampSaveValue = binding.preampInput.value
+        updatePreampWarningState(binding.preampInput.value)
+        scheduleDebouncedSave()
+    }
+
+    private fun scheduleDebouncedSave() {
+        mainHandler.removeCallbacks(flushSavesRunnable)
+        mainHandler.postDelayed(flushSavesRunnable, 50L)
+    }
+
+    private fun flushPendingSaves() {
+        mainHandler.removeCallbacks(flushSavesRunnable)
+        val ctx = context ?: return
+        val hadBandSave = pendingBandSave
+        val pendingPreamp = pendingPreampSaveValue
+        pendingBandSave = false
+        pendingPreampSaveValue = null
+        if (!hadBandSave && pendingPreamp == null) return
+
+        if (hadBandSave) {
+            ctx.getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
+                .edit()
+                .putString(ctx.getString(R.string.key_peq_bands), adapter.bands.serialize())
+                .apply()
+            val updatedPreamp = UnifiedPreampManager.recalculateFromPrefs(
+                ctx,
+                outputSampleRate(),
+                broadcast = true,
+            )
+            if (pendingPreamp == null && ::binding.isInitialized) {
+                binding.preampInput.setValueSilently(updatedPreamp)
+                binding.equalizerSurface.setPreampDb(updatedPreamp.toDouble())
+                updatePreampWarningState(updatedPreamp)
+            }
+            ctx.sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
+        }
+        if (pendingPreamp != null) {
+            UnifiedPreampManager.setPreampDb(ctx, pendingPreamp, broadcast = true)
+            if (::binding.isInitialized) {
+                updatePreampWarningState(pendingPreamp)
+            }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

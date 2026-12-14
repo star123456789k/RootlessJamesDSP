@@ -20,11 +20,11 @@ enum class ParametricEqFilterType(val code: Int, val apoLabel: String, val displ
     companion object {
         fun fromCode(code: Int) = entries.firstOrNull { it.code == code } ?: PEAKING
         fun fromApoLabel(label: String) = when (label.uppercase()) {
-            "PK" -> PEAKING
-            "LSC", "LS" -> LOW_SHELF
-            "HSC", "HS" -> HIGH_SHELF
-            "LP" -> LOW_PASS
-            "HP" -> HIGH_PASS
+            "PK", "PEQ", "MODAL" -> PEAKING
+            "LSC", "LS", "LSQ", "LS6", "LS12" -> LOW_SHELF
+            "HSC", "HS", "HSQ", "HS6", "HS12" -> HIGH_SHELF
+            "LP", "LPQ" -> LOW_PASS
+            "HP", "HPQ" -> HIGH_PASS
             "BP" -> BAND_PASS
             "NO" -> NOTCH
             "AP" -> ALL_PASS

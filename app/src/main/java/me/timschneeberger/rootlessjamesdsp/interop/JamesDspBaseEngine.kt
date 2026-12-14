@@ -300,6 +300,44 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                 it == Constants.PREF_CONVOLVER || it == Constants.PREF_PEQ || it == Constants.PREF_SQUIG
             }
             var headroomRecalculated = false
+            var mergedPeqResult: Boolean? = null
+            fun applyMergedPeqAndSquig(): Boolean {
+                mergedPeqResult?.let { return it }
+                val mergedBands = ParametricEqBandList()
+                if (peqEnabled) {
+                    mergedBands.deserialize(peqBandsStr)
+                }
+                if (squigEnabled) {
+                    val squigBandList = ParametricEqBandList()
+                    squigBandList.deserialize(squigBandsStr)
+                    mergedBands.addAll(squigBandList.toList())
+                }
+                val anyEnabled = peqEnabled || squigEnabled
+                val res = if (supportsParametricEqCascade()) {
+                    // Global preamp runs at the front of the float chain; pass 0.0 here
+                    setParametricEqCascade(anyEnabled, sampleRate.toDouble(), 0.0, mergedBands.toList())
+                } else {
+                    setEqPhaseMode(geqLinearPhase)
+                    val effectivePreamp = if (!headroomRecalculated) {
+                        headroomRecalculated = true
+                        UnifiedPreampManager.recalculateAndMaybeApply(
+                            context = context,
+                            peqEnabled = peqEnabled,
+                            peqBandsStr = peqBandsStr,
+                            squigEnabled = squigEnabled,
+                            squigBandsStr = squigBandsStr,
+                            convolverEnabled = convolverEnabled,
+                            sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
+                        )
+                    } else {
+                        UnifiedPreampManager.getPreampDb(context)
+                    }
+                    setGraphicEqCombined(geqEnabled, geqBands, anyEnabled, mergedBands.serialize(), effectivePreamp)
+                }
+                mergedPeqResult = res
+                return res
+            }
+
             val succeededNamespaces = ArrayList<String>(targets.size)
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
@@ -326,64 +364,14 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     Constants.PREF_BASS -> setBassBoost(bassEnabled, bassMaxGain)
                     Constants.PREF_EQ -> setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
                     Constants.PREF_GEQ -> {
-                        // GEQ and PEQ are now independent: GEQ uses frequency-domain,
-                        // PEQ uses time-domain biquad cascade (if supported).
-                        // For engines without native PEQ support, fall back to GEQ+PEQ merge.
-                        // Phase mode first: it rebuilds the coefficient
-                        // generator, so the nodes must be re-sent after it.
-                        setEqPhaseMode(geqLinearPhase)
                         if (supportsParametricEqCascade()) {
+                            setEqPhaseMode(geqLinearPhase)
                             setGraphicEq(geqEnabled, geqBands)
                         } else {
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, UnifiedPreampManager.getPreampDb(context))
+                            applyMergedPeqAndSquig()
                         }
                     }
-                    Constants.PREF_PEQ -> {
-                        // Main PEQ and Squig Live PEQ are a single biquad cascade:
-                        // changing either namespace must apply both together.
-                        // Without this, a PREF_PEQ commit after a PREF_SQUIG commit
-                        // would overwrite the merged cascade with main-PEQ-only
-                        // bands and silently drop the Squig Live EQ.
-                        if (supportsParametricEqCascade()) {
-                            val mergedBands = ParametricEqBandList()
-                            if (peqEnabled) {
-                                mergedBands.deserialize(peqBandsStr)
-                            }
-                            if (squigEnabled) {
-                                val squigBandList = ParametricEqBandList()
-                                squigBandList.deserialize(squigBandsStr)
-                                mergedBands.addAll(squigBandList.toList())
-                            }
-                            val anyEnabled = peqEnabled || squigEnabled
-                            // Global preamp runs at the front of the float chain; pass 0.0 here
-                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), 0.0, mergedBands.toList())
-                        } else {
-                            // Fallback: merge PEQ into GraphicEQ for engines without native PEQ.
-                            // Squig bands are merged into the PEQ band string so they reach the
-                            // graphic-eq combined path too.
-                            // Phase mode first: it rebuilds the coefficient generator, so the
-                            // nodes must be re-sent after it.
-                            setEqPhaseMode(geqLinearPhase)
-                            val combinedBandsStr = if (squigEnabled) {
-                                val merged = ParametricEqBandList()
-                                if (peqEnabled) merged.deserialize(peqBandsStr)
-                                val squigBandList = ParametricEqBandList()
-                                squigBandList.deserialize(squigBandsStr)
-                                merged.addAll(squigBandList.toList())
-                                merged.serialize()
-                            } else peqBandsStr
-                            val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
-                                context = context,
-                                peqEnabled = peqEnabled,
-                                peqBandsStr = peqBandsStr,
-                                squigEnabled = squigEnabled,
-                                squigBandsStr = squigBandsStr,
-                                convolverEnabled = convolverEnabled,
-                                sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
-                            ).also { headroomRecalculated = true }
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, effectivePreamp)
-                        }
-                    }
+                    Constants.PREF_PEQ -> applyMergedPeqAndSquig()
                     Constants.PREF_DYNAMICEQ -> {
                         val bands = DynamicEqBandList()
                         bands.deserialize(dynEqBandsStr)
@@ -406,52 +394,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                         nosR2RJitter, nosR2RAddHarmonics, nosR2RInvertPhase)
                     Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
                     Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
-                    Constants.PREF_SQUIG -> {
-                        // Squig Live plugin: independent PEQ stored in the
-                        // PREF_SQUIG namespace (key_squig_peq_*). Both main PEQ
-                        // and Squig PEQ form a single biquad cascade; this
-                        // handler mirrors PREF_PEQ so a Squig-only change still
-                        // applies the merged (main + squig) band list. Does NOT
-                        // mutate the PREF_PEQ namespace.
-                        if (supportsParametricEqCascade()) {
-                            val mergedBands = ParametricEqBandList()
-                            if (peqEnabled) {
-                                mergedBands.deserialize(peqBandsStr)
-                            }
-                            if (squigEnabled) {
-                                val squigBandList = ParametricEqBandList()
-                                squigBandList.deserialize(squigBandsStr)
-                                mergedBands.addAll(squigBandList.toList())
-                            }
-                            val anyEnabled = peqEnabled || squigEnabled
-                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), 0.0, mergedBands.toList())
-                        } else {
-                            // Fallback for engines without native PEQ cascade:
-                            // merge squig bands into the graphic-eq combined path.
-                            // Phase mode first: it rebuilds the coefficient generator,
-                            // so the nodes must be re-sent after it.
-                            setEqPhaseMode(geqLinearPhase)
-                            val combinedBandsStr = if (squigEnabled) {
-                                val merged = ParametricEqBandList()
-                                if (peqEnabled) merged.deserialize(peqBandsStr)
-                                val squigBandList = ParametricEqBandList()
-                                squigBandList.deserialize(squigBandsStr)
-                                merged.addAll(squigBandList.toList())
-                                merged.serialize()
-                            } else peqBandsStr
-                            val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
-                                context = context,
-                                peqEnabled = peqEnabled,
-                                peqBandsStr = peqBandsStr,
-                                squigEnabled = squigEnabled,
-                                squigBandsStr = squigBandsStr,
-                                convolverEnabled = convolverEnabled,
-                                sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
-                            ).also { headroomRecalculated = true }
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, effectivePreamp)
-                        }
-                        true
-                    }
+                    Constants.PREF_SQUIG -> applyMergedPeqAndSquig()
                     Constants.PREF_LOUDNESS -> {
                         if (supportsLoudnessCorrection()) {
                             // Apply user-tunable shelf/contour parameters

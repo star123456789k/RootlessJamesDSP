@@ -150,11 +150,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             binding.freqInput.setText(newFreq.roundToInt().toString())
             isUpdatingInputs = false
             // Пик каскадной АЧХ зависит и от частоты полосы, а не только от gain
-            if (autoPreampEnabled) applyAutoPreamp()
-            onLiveUpdate?.invoke(bands)
-            onCorrectedUpdate?.invoke(bands, preampDb)
-            binding.liveEqSurface.setBands(bands, preampDb)
-            applyOverlays()
+            if (autoPreampEnabled) applyAutoPreamp() else {
+                onLiveUpdate?.invoke(bands)
+                onCorrectedUpdate?.invoke(bands, preampDb)
+                binding.liveEqSurface.setBands(bands, preampDb)
+                applyOverlays()
+            }
         }
         val gainChangeListener = Slider.OnChangeListener { _, value, fromUser ->
             if (!fromUser || isUpdatingSliders || selectedIndex < 0) return@OnChangeListener
@@ -166,11 +167,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             binding.gainInput.setText(df.format(value.toDouble()))
             isUpdatingInputs = false
             // Auto Preamp: пересчитать preamp при изменении gain
-            if (autoPreampEnabled) applyAutoPreamp()
-            onLiveUpdate?.invoke(bands)
-            onCorrectedUpdate?.invoke(bands, preampDb)
-            binding.liveEqSurface.setBands(bands, preampDb)
-            applyOverlays()
+            if (autoPreampEnabled) applyAutoPreamp() else {
+                onLiveUpdate?.invoke(bands)
+                onCorrectedUpdate?.invoke(bands, preampDb)
+                binding.liveEqSurface.setBands(bands, preampDb)
+                applyOverlays()
+            }
         }
         val qChangeListener = Slider.OnChangeListener { _, value, fromUser ->
             if (!fromUser || isUpdatingSliders || selectedIndex < 0) return@OnChangeListener
@@ -183,11 +185,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             binding.qInput.setText(df.format(newQ))
             isUpdatingInputs = false
             // Узкий Q усиливает пик каскада — preamp зависит и от него
-            if (autoPreampEnabled) applyAutoPreamp()
-            onLiveUpdate?.invoke(bands)
-            onCorrectedUpdate?.invoke(bands, preampDb)
-            binding.liveEqSurface.setBands(bands, preampDb)
-            applyOverlays()
+            if (autoPreampEnabled) applyAutoPreamp() else {
+                onLiveUpdate?.invoke(bands)
+                onCorrectedUpdate?.invoke(bands, preampDb)
+                binding.liveEqSurface.setBands(bands, preampDb)
+                applyOverlays()
+            }
         }
 
         binding.freqSlider.addOnChangeListener(freqChangeListener)
@@ -195,7 +198,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         binding.qSlider.addOnChangeListener(qChangeListener)
 
         // Preamp слайдер: меняет preamp в реальном времени
-        binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 30f)
+        binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 15f)
         binding.preampSlider.setLabelFormatter { pos ->
             "${df.format(pos)} dB"
         }
@@ -240,11 +243,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                     binding.freqSlider.value = freqToSlider(hz)
                     isUpdatingSliders = false
                     refreshChipLabel(selectedIndex)
-                    if (autoPreampEnabled) applyAutoPreamp()
-                    onLiveUpdate?.invoke(bands)
-                    onCorrectedUpdate?.invoke(bands, preampDb)
-                    binding.liveEqSurface.setBands(bands, preampDb)
-                    applyOverlays()
+                    if (autoPreampEnabled) applyAutoPreamp() else {
+                        onLiveUpdate?.invoke(bands)
+                        onCorrectedUpdate?.invoke(bands, preampDb)
+                        binding.liveEqSurface.setBands(bands, preampDb)
+                        applyOverlays()
+                    }
                     commitChanges()
                 }
                 true
@@ -260,11 +264,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                     isUpdatingSliders = true
                     binding.gainSlider.value = db.toFloat()
                     isUpdatingSliders = false
-                    if (autoPreampEnabled) applyAutoPreamp()
-                    onLiveUpdate?.invoke(bands)
-                    onCorrectedUpdate?.invoke(bands, preampDb)
-                    binding.liveEqSurface.setBands(bands, preampDb)
-                    applyOverlays()
+                    if (autoPreampEnabled) applyAutoPreamp() else {
+                        onLiveUpdate?.invoke(bands)
+                        onCorrectedUpdate?.invoke(bands, preampDb)
+                        binding.liveEqSurface.setBands(bands, preampDb)
+                        applyOverlays()
+                    }
                     commitChanges()
                 }
                 true
@@ -280,11 +285,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                     isUpdatingSliders = true
                     binding.qSlider.value = qToSlider(qVal)
                     isUpdatingSliders = false
-                    if (autoPreampEnabled) applyAutoPreamp()
-                    onLiveUpdate?.invoke(bands)
-                    onCorrectedUpdate?.invoke(bands, preampDb)
-                    binding.liveEqSurface.setBands(bands, preampDb)
-                    applyOverlays()
+                    if (autoPreampEnabled) applyAutoPreamp() else {
+                        onLiveUpdate?.invoke(bands)
+                        onCorrectedUpdate?.invoke(bands, preampDb)
+                        binding.liveEqSurface.setBands(bands, preampDb)
+                        applyOverlays()
+                    }
                     commitChanges()
                 }
                 true
@@ -295,7 +301,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
                 if (autoPreampEnabled) return@setOnEditorActionListener true
                 val db = binding.preampInput.text?.toString()?.toDoubleOrNull()
-                if (db != null && db in -30.0..30.0) {
+                if (db != null && db in -30.0..15.0) {
                     preampDb = db
                     isUpdatingSliders = true
                     binding.preampSlider.value = db.toFloat()
@@ -633,11 +639,12 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
     private fun rebuildAfterBandChange() {
         buildBandChips()
         // Auto Preamp: пересчитать preamp после добавления/удаления полосы
-        if (autoPreampEnabled) applyAutoPreamp()
-        binding.liveEqSurface.setBands(bands, preampDb)
-        applyOverlays()
-        onLiveUpdate?.invoke(bands)
-        onCorrectedUpdate?.invoke(bands, preampDb)
+        if (autoPreampEnabled) applyAutoPreamp() else {
+            binding.liveEqSurface.setBands(bands, preampDb)
+            applyOverlays()
+            onLiveUpdate?.invoke(bands)
+            onCorrectedUpdate?.invoke(bands, preampDb)
+        }
         commitChanges()
         updateButtonStates()
     }
@@ -670,7 +677,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         Timber.d("LiveEQ autoPreamp computed: $preampDb dB (from real cascaded response peak)")
         // Обновляем слайдер (без триггера слушателя)
         isUpdatingSliders = true
-        binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 30f)
+        binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 15f)
         isUpdatingSliders = false
         // Обновляем поле ввода preamp
         isUpdatingInputs = true
