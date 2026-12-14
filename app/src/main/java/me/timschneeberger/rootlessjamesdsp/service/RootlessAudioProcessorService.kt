@@ -1261,6 +1261,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // Цикл завершается даже если interrupt() не достигнут блокирующим вызовом.
         val runGeneration = captureGeneration.incrementAndGet()
         val captureThread = Thread {
+            var performanceHintSession: PerformanceHintManager.Session? = null
             try {
                 // Always run the audio capture/DSP thread at urgent audio priority
                 // regardless of loopbackCapture mode to prevent glitches during app switches.
@@ -1273,7 +1274,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 }
                 val adpfTargetWorkNanos = (readFrames * 500_000_000L / sampleRate)
                     .coerceIn(5_000_000L, 40_000_000L)
-                val performanceHintSession: PerformanceHintManager.Session? =
+                performanceHintSession =
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         runCatching {
                             getSystemService(PerformanceHintManager::class.java)
