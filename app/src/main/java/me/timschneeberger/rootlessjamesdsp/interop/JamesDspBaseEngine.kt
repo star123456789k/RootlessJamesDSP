@@ -633,7 +633,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid)
         }
 
-        UnifiedPreampManager.updateIrSpectrum(imp, info[0], info[1], targetSampleRate)
+        UnifiedPreampManager.updateIrSpectrum(context, imp, info[0], info[1], targetSampleRate)
         return setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
     }
 

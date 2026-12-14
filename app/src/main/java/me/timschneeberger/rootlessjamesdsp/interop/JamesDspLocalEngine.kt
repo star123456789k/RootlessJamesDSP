@@ -17,7 +17,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.log10
 
 class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : JamesDspBaseEngine(context, callbacks) {
-    var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+    var handle: JamesDspHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks(), 128)
 
     /**
      * Lifecycle lock для native handle (BUG-03). Все JNI-вызовы выполняются под
@@ -70,11 +70,14 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
      * or after recovering from non-finite filter blowup, then triggers a full preference sync.
      * Clears any poisoned IIR/convolver delay lines without recreating the Android Service.
      */
-    fun resetForPipelineStart(newSampleRate: Float) {
+    fun resetForPipelineStart(newSampleRate: Float, initialBlockSize: Int = 128) {
         if (newSampleRate <= 0f || handleClosed) return
-        val freshHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+        val freshHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks(), initialBlockSize)
         if (freshHandle != 0L) {
             JamesDspWrapper.setSamplingRate(freshHandle, newSampleRate, false)
+        }
+        if (BenchmarkManager.hasBenchmarksCached()) {
+            BenchmarkManager.loadBenchmarksFromCache()
         }
         var handleToFree = 0L
         val writeLock = handleLock.writeLock()

@@ -95,9 +95,12 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
         }
 
         fun runBenchmark() = context?.let { ctx ->
-            BenchmarkManager.runBenchmarks(ctx) {
+            BenchmarkManager.runBenchmarks(ctx) { success ->
                 CoroutineScope(Dispatchers.Main).launch {
                     benchmark?.isChecked = BenchmarkManager.hasBenchmarksCached()
+                }
+                if (success) {
+                    ctx.sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_SOFT_REBOOT_CORE))
                 }
             }
         }
@@ -106,8 +109,10 @@ class SettingsAudioFormatFragment : SettingsBaseFragment() {
         benchmark?.setOnPreferenceChangeListener { _, newValue ->
             if(newValue as Boolean)
                 runBenchmark()
-            else
+            else {
                 BenchmarkManager.clearBenchmarks()
+                context?.sendLocalBroadcast(Intent(Constants.ACTION_SERVICE_SOFT_REBOOT_CORE))
+            }
             true
         }
         benchmarkRefresh?.setOnPreferenceClickListener {

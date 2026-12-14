@@ -49,6 +49,7 @@ typedef struct
     // Audio-thread-only conversion scratch. Retained across blocks to avoid
     // allocator work and zero-initialisation in the PCM16 real-time path.
     std::vector<float> pcm16Scratch;
+    int configuredBlockSize;
 } JamesDspWrapper;
 
 /* C interop function */

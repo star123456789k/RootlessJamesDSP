@@ -3,6 +3,7 @@ package me.timschneeberger.rootlessjamesdsp.utils
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBand
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqChannel
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.Fft
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.hypot
@@ -17,11 +18,13 @@ import kotlin.math.sqrt
  * logarithmic frequency grid.
  */
 object PreampHeadroomCalculator {
-    const val DEFAULT_NUM_POINTS = 512
+    const val DEFAULT_NUM_POINTS = 1024
     const val DEFAULT_MIN_FREQ = 20.0
     const val DEFAULT_MAX_FREQ = 20000.0
     private const val MAX_IR_ANALYZE_FRAMES = 65536
     private const val MIN_IR_FFT_SIZE = 1024
+    // Half-width of 1/12-octave RMS smoothing window: 2^(1/24)
+    private const val IR_SMOOTHING_HALF_RATIO = 1.029302236643492
     const val MIN_PREAMP_DB = -30.0
     const val MAX_PREAMP_DB = 15.0
 
@@ -48,8 +51,9 @@ object PreampHeadroomCalculator {
     }
 
     /**
-     * Computes L/R IR magnitude response in dB on [gridFreqs] using power-of-two FFT
-     * and conservative max-bin pooling within each logarithmic frequency bin window.
+     * Computes L/R IR magnitude response in dB on [gridFreqs] using power-of-two FFT,
+     * practical complex stereo envelope for 4-channel true-stereo IRs, and
+     * 1/12-octave RMS smoothing across FFT bins.
      */
     fun computeIrSpectrumDb(
         ir: FloatArray,
@@ -69,53 +73,94 @@ object PreampHeadroomCalculator {
         val bins = fftSize / 2 + 1
         val fft = Fft(fftSize)
 
-        val chMags = Array(irChannels) { c ->
-            val real = FloatArray(fftSize)
-            val imag = FloatArray(fftSize)
+        val chRe = Array(irChannels) { DoubleArray(bins) }
+        val chIm = Array(irChannels) { DoubleArray(bins) }
+        val workRe = FloatArray(fftSize)
+        val workIm = FloatArray(fftSize)
+        for (c in 0 until irChannels) {
+            workRe.fill(0f)
+            workIm.fill(0f)
             for (n in 0 until analyzeFrames) {
                 val sample = ir[n * irChannels + c]
-                real[n] = if (sample.isFinite()) sample else 0f
+                workRe[n] = if (sample.isFinite()) sample else 0f
             }
-            fft.transform(real, imag, inverse = false)
-            DoubleArray(bins) { k ->
-                hypot(real[k].toDouble(), imag[k].toDouble())
+            fft.transform(workRe, workIm, inverse = false)
+            val reDst = chRe[c]
+            val imDst = chIm[c]
+            for (k in 0 until bins) {
+                reDst[k] = workRe[k].toDouble()
+                imDst[k] = workIm[k].toDouble()
             }
         }
 
-        val binMagL: DoubleArray
-        val binMagR: DoubleArray
+        val binMagL = DoubleArray(bins)
+        val binMagR = DoubleArray(bins)
         when (irChannels) {
             1 -> {
-                binMagL = chMags[0]
-                binMagR = chMags[0]
+                val re0 = chRe[0]
+                val im0 = chIm[0]
+                for (k in 0 until bins) {
+                    val mag = hypot(re0[k], im0[k])
+                    binMagL[k] = mag
+                    binMagR[k] = mag
+                }
             }
             2 -> {
-                binMagL = chMags[0]
-                binMagR = chMags[1]
+                val re0 = chRe[0]
+                val im0 = chIm[0]
+                val re1 = chRe[1]
+                val im1 = chIm[1]
+                for (k in 0 until bins) {
+                    binMagL[k] = hypot(re0[k], im0[k])
+                    binMagR[k] = hypot(re1[k], im1[k])
+                }
             }
             else -> {
-                // True-stereo 2x2 matrix [LL, LR, RL, RR]: worst-case coherent gain per output channel
-                binMagL = DoubleArray(bins) { k -> chMags[0][k] + chMags[2][k] }
-                binMagR = DoubleArray(bins) { k -> chMags[1][k] + chMags[3][k] }
+                // True-stereo 2x2 matrix [LL=0, LR=1, RL=2, RR=3]:
+                // practical complex stereo envelope max(|H_LL + H_RL|, |H_LL - H_RL|, sqrt(|H_LL|^2 + |H_RL|^2))
+                val re0 = chRe[0]; val im0 = chIm[0]
+                val re1 = chRe[1]; val im1 = chIm[1]
+                val re2 = chRe[2]; val im2 = chIm[2]
+                val re3 = chRe[3]; val im3 = chIm[3]
+                for (k in 0 until bins) {
+                    val r0 = re0[k]; val i0 = im0[k]
+                    val r2 = re2[k]; val i2 = im2[k]
+                    val monoL = hypot(r0 + r2, i0 + i2)
+                    val antiL = hypot(r0 - r2, i0 - i2)
+                    val uncorrL = sqrt(r0 * r0 + i0 * i0 + r2 * r2 + i2 * i2)
+                    binMagL[k] = maxOf(monoL, maxOf(antiL, uncorrL))
+
+                    val r1 = re1[k]; val i1 = im1[k]
+                    val r3 = re3[k]; val i3 = im3[k]
+                    val monoR = hypot(r1 + r3, i1 + i3)
+                    val antiR = hypot(r1 - r3, i1 - i3)
+                    val uncorrR = sqrt(r1 * r1 + i1 * i1 + r3 * r3 + i3 * i3)
+                    binMagR[k] = maxOf(monoR, maxOf(antiR, uncorrR))
+                }
             }
         }
 
-        val lastIdx = gridFreqs.lastIndex
+        val prefixSqL = DoubleArray(bins + 1)
+        val prefixSqR = DoubleArray(bins + 1)
+        for (k in 0 until bins) {
+            val ml = binMagL[k]
+            val mr = binMagR[k]
+            prefixSqL[k + 1] = prefixSqL[k] + ml * ml
+            prefixSqR[k + 1] = prefixSqR[k] + mr * mr
+        }
+
         val nyquistBin = bins - 1
         for (i in gridFreqs.indices) {
-            val fLo = if (i == 0) gridFreqs[0] else sqrt(gridFreqs[i - 1] * gridFreqs[i])
-            val fHi = if (i == lastIdx) gridFreqs[lastIdx] else sqrt(gridFreqs[i] * gridFreqs[i + 1])
+            val f = gridFreqs[i]
+            val fLo = f / IR_SMOOTHING_HALF_RATIO
+            val fHi = f * IR_SMOOTHING_HALF_RATIO
             val binLo = (fLo * fftSize / sampleRate).roundToInt().coerceIn(0, nyquistBin)
             val binHi = (fHi * fftSize / sampleRate).roundToInt().coerceIn(binLo, nyquistBin)
-
-            var maxL = 0.0
-            var maxR = 0.0
-            for (k in binLo..binHi) {
-                if (binMagL[k] > maxL) maxL = binMagL[k]
-                if (binMagR[k] > maxR) maxR = binMagR[k]
-            }
-            zeroL[i] = 20.0 * log10(maxOf(maxL, 1e-12))
-            zeroR[i] = 20.0 * log10(maxOf(maxR, 1e-12))
+            val count = (binHi - binLo + 1).toDouble()
+            val rmsL = sqrt(((prefixSqL[binHi + 1] - prefixSqL[binLo]) / count).coerceAtLeast(0.0))
+            val rmsR = sqrt(((prefixSqR[binHi + 1] - prefixSqR[binLo]) / count).coerceAtLeast(0.0))
+            zeroL[i] = 20.0 * log10(maxOf(rmsL, 1e-12))
+            zeroR[i] = 20.0 * log10(maxOf(rmsR, 1e-12))
         }
         return zeroL to zeroR
     }
@@ -159,6 +204,7 @@ object PreampHeadroomCalculator {
         peqBands: List<ParametricEqBand>,
         irSpectrum: Pair<DoubleArray, DoubleArray>?,
         sampleRate: Double = 48000.0,
+        irSampleRate: Double? = null,
     ): HeadroomResult {
         val sr = if (sampleRate.isFinite() && sampleRate > 0.0) sampleRate else 48000.0
         val hasIr = irSpectrum != null
@@ -168,8 +214,10 @@ object PreampHeadroomCalculator {
 
         val grid = buildFrequencyGrid(sr)
         val (peqL, peqR) = computePeqResponseDb(peqBands, sr, grid)
+        val sampleRateMatches = irSampleRate == null ||
+            (irSampleRate.isFinite() && irSampleRate > 0.0 && abs(irSampleRate - sr) < 1.0)
         val usableIr = irSpectrum?.takeIf {
-            it.first.size == grid.size && it.second.size == grid.size
+            sampleRateMatches && it.first.size == grid.size && it.second.size == grid.size
         }
 
         var peakDb = 0.0

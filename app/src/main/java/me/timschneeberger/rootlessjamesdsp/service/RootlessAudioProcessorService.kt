@@ -1248,7 +1248,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Reset native DSP handle cleanly on pipeline start/route restart so no stale
         // or destabilized IIR/convolver delay lines carry over across routes or sample rates.
-        engine.resetForPipelineStart(sampleRate.toFloat())
+        engine.resetForPipelineStart(sampleRate.toFloat(), readFrames)
 
         // TODO Move all audio-related code to C++
         val pcmSource: LoopbackPcmSource? = loopbackClient?.pcmSource
@@ -1565,7 +1565,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 fadePositionFrames = 0
                                 if (dspBlowupRecoveryCount < MAX_DSP_BLOWUP_RECOVERIES) {
                                     dspBlowupRecoveryCount++
-                                    engine.resetForPipelineStart(sampleRate.toFloat())
+                                    engine.resetForPipelineStart(sampleRate.toFloat(), readFrames)
                                     engine.awaitPendingSync()
                                     applySmoothVolume()
                                 }
@@ -1704,7 +1704,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 fadePositionFrames = 0
                                 if (dspBlowupRecoveryCount < MAX_DSP_BLOWUP_RECOVERIES) {
                                     dspBlowupRecoveryCount++
-                                    engine.resetForPipelineStart(sampleRate.toFloat())
+                                    engine.resetForPipelineStart(sampleRate.toFloat(), readFrames)
                                     engine.awaitPendingSync()
                                     applySmoothVolume()
                                 }

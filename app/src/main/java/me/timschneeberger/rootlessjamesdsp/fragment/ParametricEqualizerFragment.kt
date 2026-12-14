@@ -74,8 +74,13 @@ class ParametricEqualizerFragment : Fragment() {
                 val result = adapter.bands.fromApoString(text)
 
                 save()
+                flushPendingSaves()
                 if (result.preampDb != 0.0) {
-                    UnifiedPreampManager.setPreampDb(requireContext(), result.preampDb.toFloat(), broadcast = true)
+                    val importedPreamp = result.preampDb.toFloat()
+                    val safe = UnifiedPreampManager.getSafeBaselineDb(requireContext())
+                    if (importedPreamp < safe) {
+                        UnifiedPreampManager.setPreampDb(requireContext(), importedPreamp, broadcast = true)
+                    }
                 }
                 val currentPreamp = UnifiedPreampManager.getPreampDb(requireContext())
                 binding.preampInput.setValueSilently(currentPreamp)
@@ -192,8 +197,13 @@ class ParametricEqualizerFragment : Fragment() {
                 it?.let { text ->
                     val result = adapter.bands.fromApoString(text)
                     save()
+                    flushPendingSaves()
                     if (result.preampDb != 0.0) {
-                        UnifiedPreampManager.setPreampDb(requireContext(), result.preampDb.toFloat(), broadcast = true)
+                        val importedPreamp = result.preampDb.toFloat()
+                        val safe = UnifiedPreampManager.getSafeBaselineDb(requireContext())
+                        if (importedPreamp < safe) {
+                            UnifiedPreampManager.setPreampDb(requireContext(), importedPreamp, broadcast = true)
+                        }
                     }
                     val currentPreamp = UnifiedPreampManager.getPreampDb(requireContext())
                     binding.preampInput.setValueSilently(currentPreamp)
@@ -405,7 +415,7 @@ class ParametricEqualizerFragment : Fragment() {
         val ctx = context ?: return
         val safeBaselineDb = UnifiedPreampManager.getSafeBaselineDb(ctx)
         val exceedsBaseline = UnifiedPreampManager.isExceedingSafeBaseline(currentDb, safeBaselineDb)
-        val showWarning = exceedsBaseline || surfaceClipping
+        val showWarning = exceedsBaseline
 
         val inputLayout = binding.preampInput
             .findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.inputLayout)

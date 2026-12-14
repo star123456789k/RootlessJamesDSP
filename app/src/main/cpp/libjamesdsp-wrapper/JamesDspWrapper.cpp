@@ -19,7 +19,20 @@
 extern "C" {
 #include "../EELStdOutExtension.h"
 #include <jdsp_header.h>
+extern char benchmarkEnable;
+extern char benchmarkCompletionFlag;
+extern double convbench_c0[MAX_BENCHMARK];
+extern double convbench_c1[MAX_BENCHMARK];
 }
+
+static constexpr double kDefaultConvBenchC0[MAX_BENCHMARK] = {
+    2.4999999e-05, 4.9999999e-05, 9.9999997e-05, 0.0002, 0.0005,
+    0.001, 0.0021, 0.0057, 0.0126, 0.0293
+};
+static constexpr double kDefaultConvBenchC1[MAX_BENCHMARK] = {
+    3.1249999e-06, 6.2499998e-06, 1.2500000e-05, 2.4999999e-05, 4.9999999e-05,
+    9.9999997e-05, 0.0002, 0.0004, 0.0009, 0.0019
+};
 
 // C interop
 inline JamesDSPLib* cast(void* raw){
@@ -88,7 +101,7 @@ inline int32_t arySearch(int32_t *array, int32_t N, int32_t x)
 }*/
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *env, jobject obj, jobject callback)
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *env, jobject obj, jobject callback, jint initialBlockSize)
 {
     auto* self = new JamesDspWrapper();
     self->callbackInterface = env->NewGlobalRef(callback);
@@ -151,8 +164,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
     }
     memset(_dsp, 0, sizeof(JamesDSPLib));
 
+    int safeBlockSize = std::clamp<int>(initialBlockSize, 128, 16384);
     JamesDSPGlobalMemoryAllocation();
-    JamesDSPInit(_dsp, 128, 48000);
+    JamesDSPInit(_dsp, safeBlockSize, 48000);
 
     if(!JamesDSPGetMutexStatus(_dsp))
     {
@@ -178,6 +192,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
     self->currentSmoothVolumeLinear = 1.0f;
     self->ditherState = 0x12345678u;
     self->pcm16Scratch.reserve(16384);
+    self->configuredBlockSize = safeBlockSize;
     self->dsp = _dsp;
 
     LOGD("JamesDspWrapper::ctor: memory allocated at %lx", (long)self);
@@ -245,12 +260,44 @@ extern "C" JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_runBenchmark(JNIEnv *env, jobject obj, jdoubleArray jc0, jdoubleArray jc1)
 {
     LOGD("JamesDspWrapper::runBenchmark: started");
+    if (jc0 == nullptr || jc1 == nullptr ||
+        env->GetArrayLength(jc0) < MAX_BENCHMARK || env->GetArrayLength(jc1) < MAX_BENCHMARK)
+    {
+        LOGE("JamesDspWrapper::runBenchmark: invalid output arrays");
+        return;
+    }
 
     auto c0 = env->GetDoubleArrayElements(jc0, nullptr);
     auto c1 = env->GetDoubleArrayElements(jc1, nullptr);
+    if (c0 == nullptr || c1 == nullptr)
+    {
+        if (c0 != nullptr) env->ReleaseDoubleArrayElements(jc0, c0, JNI_ABORT);
+        if (c1 != nullptr) env->ReleaseDoubleArrayElements(jc1, c1, JNI_ABORT);
+        return;
+    }
+
+    double prevC1[MAX_BENCHMARK];
+    std::memcpy(prevC1, convbench_c1, sizeof(prevC1));
 
     JamesDSP_Start_benchmark();
     JamesDSP_Save_benchmark(c0, c1);
+
+    // Fix upstream jdspController.c bug where _c0[s] = tau_1 - old_convbench_c1[s]
+    // instead of the newly measured _c1[s], which produces negative _c0 on fast CPUs.
+    for (int s = 0; s < MAX_BENCHMARK; ++s)
+    {
+        double measuredC1 = (std::isfinite(c1[s]) && c1[s] > 0.0) ? c1[s] : kDefaultConvBenchC1[s];
+        double tau1 = c0[s] + prevC1[s];
+        double fixedC0 = tau1 - measuredC1;
+        c1[s] = measuredC1;
+        c0[s] = (std::isfinite(fixedC0) && fixedC0 > 0.0) ? fixedC0 : kDefaultConvBenchC0[s];
+    }
+    std::memcpy(convbench_c0, c0, sizeof(convbench_c0));
+    std::memcpy(convbench_c1, c1, sizeof(convbench_c1));
+    // Keep mid-stream audio-thread JamesDSPRefreshConvolutions disabled;
+    // selectConvPartitions() reads convbench_c0/c1 directly when loading convolvers.
+    benchmarkCompletionFlag = 0;
+    benchmarkEnable = 0;
 
     env->ReleaseDoubleArrayElements(jc0, c0, 0);
     env->ReleaseDoubleArrayElements(jc1, c1, 0);
@@ -260,14 +307,46 @@ extern "C" JNIEXPORT void JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_loadBenchmark(JNIEnv *env, jobject obj, jdoubleArray jc0, jdoubleArray jc1)
 {
     LOGD("JamesDspWrapper::loadBenchmark: loading data");
+    if (jc0 == nullptr || jc1 == nullptr ||
+        env->GetArrayLength(jc0) < MAX_BENCHMARK || env->GetArrayLength(jc1) < MAX_BENCHMARK)
+    {
+        LOGE("JamesDspWrapper::loadBenchmark: invalid benchmark arrays");
+        return;
+    }
 
     auto c0 = env->GetDoubleArrayElements(jc0, nullptr);
     auto c1 = env->GetDoubleArrayElements(jc1, nullptr);
+    if (c0 == nullptr || c1 == nullptr)
+    {
+        if (c0 != nullptr) env->ReleaseDoubleArrayElements(jc0, c0, JNI_ABORT);
+        if (c1 != nullptr) env->ReleaseDoubleArrayElements(jc1, c1, JNI_ABORT);
+        return;
+    }
 
-    JamesDSP_Load_benchmark(c0, c1);
+    double sanitizedC0[MAX_BENCHMARK];
+    double sanitizedC1[MAX_BENCHMARK];
+    for (int s = 0; s < MAX_BENCHMARK; ++s)
+    {
+        sanitizedC0[s] = (std::isfinite(c0[s]) && c0[s] > 0.0) ? c0[s] : kDefaultConvBenchC0[s];
+        sanitizedC1[s] = (std::isfinite(c1[s]) && c1[s] > 0.0) ? c1[s] : kDefaultConvBenchC1[s];
+    }
+    std::memcpy(convbench_c0, sanitizedC0, sizeof(convbench_c0));
+    std::memcpy(convbench_c1, sanitizedC1, sizeof(convbench_c1));
+    benchmarkCompletionFlag = 0;
+    benchmarkEnable = 0;
 
     env->ReleaseDoubleArrayElements(jc0, c0, JNI_ABORT);
     env->ReleaseDoubleArrayElements(jc1, c1, JNI_ABORT);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_clearBenchmark(JNIEnv *env, jobject obj)
+{
+    LOGD("JamesDspWrapper::clearBenchmark: restoring default partition timing model");
+    std::memcpy(convbench_c0, kDefaultConvBenchC0, sizeof(convbench_c0));
+    std::memcpy(convbench_c1, kDefaultConvBenchC1, sizeof(convbench_c1));
+    benchmarkCompletionFlag = 0;
+    benchmarkEnable = 0;
 }
 
 extern "C"
@@ -837,6 +916,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
         }
         else
         {
+            if (wrapper->configuredBlockSize >= 64)
+            {
+                dsp->blockSize = static_cast<size_t>(wrapper->configuredBlockSize);
+            }
             success = Convolver1DLoadImpulseResponse(dsp, nativeImpulse, irChannels, irFrames, 1);
             env->ReleaseFloatArrayElements(impulseResponse, nativeImpulse, JNI_ABORT);
         }

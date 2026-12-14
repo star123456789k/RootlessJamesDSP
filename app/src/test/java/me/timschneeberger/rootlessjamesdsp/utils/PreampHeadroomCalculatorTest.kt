@@ -6,6 +6,9 @@ import me.timschneeberger.rootlessjamesdsp.model.ParametricEqFilterType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
 
 class PreampHeadroomCalculatorTest {
 
@@ -125,5 +128,132 @@ class PreampHeadroomCalculatorTest {
         )
         assertEquals(6.0206, result.peakDb, 0.05)
         assertEquals(-6.1, result.safePreampDb, 1e-6)
+    }
+
+    @Test
+    fun `true stereo 4ch IR with 90-deg quadrature crosstalk uses practical complex stereo envelope`() {
+        // LL = 1.0 at frame 0 (phase 0), RL = [+0.5, 0, -0.5] shifted by 1 frame -> pure quadrature at 12 kHz
+        // Worst-case |H_LL|+|H_RL| at 12 kHz would be 1.0 + 1.0 = 2.0 (+6.02 dB),
+        // while practical max(|LL+RL|, |LL-RL|, sqrt(|LL|^2+|RL|^2)) at 12 kHz is sqrt(2) (+3.01 dB).
+        val ir = FloatArray(1024 * 4)
+        ir[0] = 1.0f // LL[0] = 1.0
+        ir[1 * 4 + 2] = 0.5f // RL[1] = +0.5
+        ir[3 * 4 + 2] = -0.5f // RL[3] = -0.5
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(48000.0)
+        val irSpec = PreampHeadroomCalculator.computeIrSpectrumDb(
+            ir = ir,
+            irChannels = 4,
+            irFrames = 1024,
+            sampleRate = 48000,
+            gridFreqs = grid,
+        )
+        val idx12k = grid.indices.minBy { kotlin.math.abs(grid[it] - 12000.0) }
+        val gain12k = irSpec.first[idx12k]
+        assertTrue("Expected ~+3.0 dB at 12 kHz (strictly < +4.0 dB vs +6.02 dB worst-case), got $gain12k", gain12k in 2.5..4.0)
+    }
+
+    @Test
+    fun `narrow single-bin ringing spike is smoothed by 1_12-oct RMS window`() {
+        val n = 4096
+        val ir = FloatArray(n)
+        ir[0] = 1.0f
+        // Add single-bin sinusoid at ~18 kHz whose raw DFT bin magnitude is +9.5 dB,
+        // but carries almost no energy across a 1/12-oct auditory band.
+        val bin = (18000.0 * n / 48000.0).roundToInt()
+        for (i in 0 until n) {
+            ir[i] += (4.0f / n) * cos(2.0 * PI * bin * i / n).toFloat()
+        }
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(48000.0)
+        val irSpec = PreampHeadroomCalculator.computeIrSpectrumDb(
+            ir = ir,
+            irChannels = 1,
+            irFrames = n,
+            sampleRate = 48000,
+            gridFreqs = grid,
+        )
+        val result = PreampHeadroomCalculator.computeCombinedHeadroom(
+            peqBands = emptyList(),
+            irSpectrum = irSpec,
+            sampleRate = 48000.0,
+        )
+        assertTrue("Expected smoothed peak < 3.0 dB (not raw ~+9.5 dB spike), got ${result.peakDb}", result.peakDb < 3.0)
+    }
+
+    @Test
+    fun `combined BRIR peak and PEQ cut cancel accurately across full band`() {
+        // Generate an IR by passing a unit impulse through a +5.0 dB @ 10 kHz peaking biquad
+        val irFrames = 2048
+        val sr = 48000.0
+        val boostBand = ParametricEqBand(10000.0, 5.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT)
+        val c = BiquadUtils.computeCoefficients(boostBand.frequency, boostBand.gain, boostBand.q, boostBand.filterType, sr)
+        val b0 = c.b0 / c.a0
+        val b1 = c.b1 / c.a0
+        val b2 = c.b2 / c.a0
+        val a1 = c.a1 / c.a0
+        val a2 = c.a2 / c.a0
+        val ir = FloatArray(irFrames)
+        var x1 = 0.0; var x2 = 0.0; var y1 = 0.0; var y2 = 0.0
+        for (n in 0 until irFrames) {
+            val x = if (n == 0) 1.0 else 0.0
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            ir[n] = y.toFloat()
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+        }
+
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(sr)
+        val irSpec = PreampHeadroomCalculator.computeIrSpectrumDb(
+            ir = ir,
+            irChannels = 1,
+            irFrames = irFrames,
+            sampleRate = 48000,
+            gridFreqs = grid,
+        )
+
+        // IR alone: +5.0 dB peak -> -5.0 dB safe preamp
+        val irOnly = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), irSpec, sr, irSampleRate = sr)
+        assertEquals(5.0, irOnly.peakDb, 0.25)
+
+        // BRIR (+5 dB @ 10k) + PEQ (-3 dB @ 10k) -> +2 dB residual peak
+        val cut3 = listOf(ParametricEqBand(10000.0, -3.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT))
+        val withCut3 = PreampHeadroomCalculator.computeCombinedHeadroom(cut3, irSpec, sr, irSampleRate = sr)
+        assertEquals(2.0, withCut3.peakDb, 0.25)
+        assertEquals(-2.0, withCut3.safePreampDb, 0.3)
+
+        // BRIR (+5 dB @ 10k) + PEQ (-5 dB @ 10k) -> ~0 dB flat combined response
+        val cut5 = listOf(ParametricEqBand(10000.0, -5.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT))
+        val withCut5 = PreampHeadroomCalculator.computeCombinedHeadroom(cut5, irSpec, sr, irSampleRate = sr)
+        assertTrue("Expected full cancellation near 0 dB, got ${withCut5.peakDb}", withCut5.peakDb < 0.3)
+
+        // Secondary boost elsewhere (+3.5 dB @ 4 kHz) becomes governing peak once 10 kHz is cut
+        val cut10AndBoost4 = listOf(
+            ParametricEqBand(10000.0, -5.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT),
+            ParametricEqBand(4000.0, 3.5, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT),
+        )
+        val secondaryResult = PreampHeadroomCalculator.computeCombinedHeadroom(cut10AndBoost4, irSpec, sr, irSampleRate = sr)
+        assertEquals(3.5, secondaryResult.peakDb, 0.3)
+        assertEquals(-3.6, secondaryResult.safePreampDb, 0.3)
+    }
+
+    @Test
+    fun `mismatched IR sample rate is safely ignored`() {
+        val ir = FloatArray(128)
+        ir[0] = 2.0f
+        val grid22k = PreampHeadroomCalculator.buildFrequencyGrid(22050.0)
+        val irSpec22k = PreampHeadroomCalculator.computeIrSpectrumDb(
+            ir = ir,
+            irChannels = 1,
+            irFrames = 128,
+            sampleRate = 22050,
+            gridFreqs = grid22k,
+        )
+        val mismatched = PreampHeadroomCalculator.computeCombinedHeadroom(
+            peqBands = emptyList(),
+            irSpectrum = irSpec22k,
+            sampleRate = 48000.0,
+            irSampleRate = 22050.0,
+        )
+        assertEquals(0.0, mismatched.peakDb, 1e-6)
+        assertEquals(0.0, mismatched.safePreampDb, 1e-6)
     }
 }

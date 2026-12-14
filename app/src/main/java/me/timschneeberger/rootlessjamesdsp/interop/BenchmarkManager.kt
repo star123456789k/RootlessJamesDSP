@@ -101,6 +101,7 @@ object BenchmarkManager : KoinComponent {
     fun clearBenchmarks() {
         varPrefs.set(R.string.key_benchmark_c0, "")
         varPrefs.set(R.string.key_benchmark_c1, "")
+        JamesDspWrapper.clearBenchmark()
     }
 
     sealed class BenchmarkState {
