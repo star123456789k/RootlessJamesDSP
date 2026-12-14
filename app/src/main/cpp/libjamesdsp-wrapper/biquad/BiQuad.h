@@ -166,6 +166,13 @@ public:
         a0 = a0in;
     }
 
+    inline bool hasFiniteCoefficients() const
+    {
+        return std::isfinite(a0) &&
+            std::isfinite(a[0]) && std::isfinite(a[1]) &&
+            std::isfinite(a[2]) && std::isfinite(a[3]);
+    }
+
     double gainAt(double freq, double srate)
     {
         double omega = 2 * M_PI * freq / srate;

@@ -1,10 +1,15 @@
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <stdint.h>
+#include <android/log.h>
 
 #include <jdsp_header.h>
+
+#define TOOLBOX_TAG "JdspImpResToolbox"
+#define MAX_IR_FRAMES 480000ULL
 
 void channel_splitFloat(float *buffer, unsigned int num_frames, float **chan_buffers, unsigned int num_channels)
 {
@@ -169,51 +174,63 @@ void* mpsMulticore(void *args)
 }
 void checkStartEnd(float **signal, int channels, int nsamples, float normalizedDbCutoff1, float normalizedDbCutoff2, int range[2])
 {
-	int i, j;
-	float max = fabsf(signal[0][0]);
-	for (i = 0; i < channels; i++)
+	if (!signal || channels <= 0 || nsamples <= 0)
 	{
-		for (j = 1; j < nsamples; j++)
+		if (range)
 		{
-			if (fabsf(signal[i][j]) > max)
-				max = signal[i][j];
+			range[0] = 0;
+			range[1] = 0;
 		}
+		return;
 	}
-	max = 1.0f / ((max < FLT_EPSILON) ? (max + FLT_EPSILON) : max);
-	float linGain1 = powf(10.0f, normalizedDbCutoff1 / 20.0f);
-	float linGain2 = powf(10.0f, normalizedDbCutoff2 / 20.0f);
-	int firstSmps = 0;
-	int lastSmps = 0;
-	int firstSmpsPrevious = nsamples - 1;
-	int lastSmpsPrevious = 0;
-	float normalized;
-	int found;
+	int i, j;
+	float max = 0.0f;
 	for (i = 0; i < channels; i++)
 	{
-		found = 0;
-		firstSmps = 0;
 		for (j = 0; j < nsamples; j++)
 		{
-			normalized = fabsf(signal[i][j]) * max;
-			if (!found)
+			float absVal = fabsf(signal[i][j]);
+			if (absVal > max)
+				max = absVal;
+		}
+	}
+	float invMax = (max < FLT_EPSILON) ? (1.0f / FLT_EPSILON) : (1.0f / max);
+	float linGain1 = powf(10.0f, normalizedDbCutoff1 / 20.0f);
+	float linGain2 = powf(10.0f, normalizedDbCutoff2 / 20.0f);
+	int firstSmpsPrevious = nsamples - 1;
+	int lastSmpsPrevious = 0;
+	for (i = 0; i < channels; i++)
+	{
+		int found = 0;
+		int firstSmps = 0;
+		int lastSmps = 0;
+		for (j = 0; j < nsamples; j++)
+		{
+			float normalized = fabsf(signal[i][j]) * invMax;
+			if (!found && normalized > linGain1)
 			{
-				if (normalized > linGain1)
-				{
-					if (!firstSmps)
-					{
-						firstSmps = j;
-						found = 1;
-					}
-				}
+				firstSmps = j;
+				found = 1;
 			}
 			if (normalized > linGain2)
 				lastSmps = j;
 		}
+		if (!found)
+			firstSmps = 0;
 		firstSmpsPrevious = (firstSmpsPrevious < firstSmps) ? firstSmpsPrevious : firstSmps;
 		lastSmpsPrevious = (lastSmpsPrevious > lastSmps) ? lastSmpsPrevious : lastSmps;
 	}
 	range[0] = firstSmpsPrevious != (nsamples - 1) ? firstSmpsPrevious : 0;
 	range[1] = lastSmpsPrevious + 1;
+	if (range[0] < 0)
+		range[0] = 0;
+	if (range[1] > nsamples)
+		range[1] = nsamples;
+	if (range[1] <= range[0])
+	{
+		range[0] = 0;
+		range[1] = nsamples;
+	}
 }
 #include "../libsamplerate/samplerate.h"
 #define DRMP3_IMPLEMENTATION
@@ -319,13 +336,19 @@ void reverse(float *arr, int32_t start, int32_t end)
 }
 void shift(float *arr, int32_t k, int32_t n)
 {
-	k = k % n;
+	if (!arr || n <= 1)
+		return;
+	k = ((k % n) + n) % n;
+	if (k == 0)
+		return;
 	reverse(arr, 0, n - 1);
 	reverse(arr, 0, n - k - 1);
 	reverse(arr, n - k, n - 1);
 }
 void circshift(float *x, int n, int k)
 {
+	if (!x || n <= 1 || k == 0)
+		return;
 	k < 0 ? shift(x, -k, n) : shift(x, n - k, n);
 }
 #define NUMPTS 15
@@ -349,270 +372,427 @@ __attribute__((destructor)) static void destruction(void)
 	freeIerper(&pch2);
     freeIerper(&pch3);
 }
-void JamesDSPOfflineResampling(float const *in, float *out, size_t lenIn, size_t lenOut, int channels, double src_ratio, int resampleQuality)
+long JamesDSPOfflineResampling(float const *in, float *out, size_t lenIn, size_t lenOut, int channels, double src_ratio, int resampleQuality)
 {
+	if (!in || !out || lenIn == 0 || lenOut == 0 || channels <= 0)
+		return -1;
 	if (lenOut == lenIn && lenIn == 1)
 	{
-		memcpy(out, in, channels * sizeof(float));
-		return;
+		memcpy(out, in, (size_t)channels * sizeof(float));
+		return 1;
 	}
 	SRC_DATA src_data;
 	memset(&src_data, 0, sizeof(src_data));
 	src_data.data_in = in;
 	src_data.data_out = out;
-	src_data.input_frames = lenIn;
-	src_data.output_frames = lenOut;
+	src_data.input_frames = (long)lenIn;
+	src_data.output_frames = (long)lenOut;
 	src_data.src_ratio = src_ratio;
-	int error;
-	if ((error = src_simple(&src_data, resampleQuality, channels)))
+	int error = src_simple(&src_data, resampleQuality, channels);
+	if (error)
 	{
-//		printf("\n%s\n\n", src_strerror(error));
+		__android_log_print(ANDROID_LOG_ERROR, TOOLBOX_TAG, "src_simple failed: %s", src_strerror(error));
+		return -1;
 	}
+	return src_data.output_frames_gen;
 }
 float* loadAudioFile(const char *filename, double targetFs, unsigned int *channels, drwav_uint64 *totalPCMFrameCount, int resampleQuality)
 {
-	unsigned int fs = 1;
-    const char *ext = get_filename_ext(filename);
-    float *pSampleData = 0;
-    if (!strncmp(ext, "wav", 5) || !strncmp(ext, "irs", 5))
-        pSampleData = drwav_open_file_and_read_pcm_frames_f32(filename, channels, &fs, totalPCMFrameCount, 0);
-    if (!strncmp(ext, "flac", 5))
-        pSampleData = drflac_open_file_and_read_pcm_frames_f32(filename, channels, &fs, totalPCMFrameCount, 0);
-    if (!strncmp(ext, "mp3", 5))
-    {
-        drmp3_config mp3Conf;
-        pSampleData = drmp3_open_file_and_read_pcm_frames_f32(filename, &mp3Conf, totalPCMFrameCount, 0);
-        *channels = mp3Conf.channels;
-        fs = mp3Conf.sampleRate;
-    }
+	if (!filename || !channels || !totalPCMFrameCount || targetFs <= 0.0)
+		return NULL;
+	*channels = 0;
+	*totalPCMFrameCount = 0;
+	unsigned int fs = 0;
+	const char *ext = get_filename_ext(filename);
+	float *pSampleData = NULL;
+	if (!strcasecmp(ext, "wav") || !strcasecmp(ext, "irs"))
+		pSampleData = drwav_open_file_and_read_pcm_frames_f32(filename, channels, &fs, totalPCMFrameCount, 0);
+	else if (!strcasecmp(ext, "flac"))
+		pSampleData = drflac_open_file_and_read_pcm_frames_f32(filename, channels, &fs, totalPCMFrameCount, 0);
+	else if (!strcasecmp(ext, "mp3"))
+	{
+		drmp3_config mp3Conf;
+		memset(&mp3Conf, 0, sizeof(mp3Conf));
+		pSampleData = drmp3_open_file_and_read_pcm_frames_f32(filename, &mp3Conf, totalPCMFrameCount, 0);
+		if (pSampleData)
+		{
+			*channels = mp3Conf.channels;
+			fs = mp3Conf.sampleRate;
+		}
+	}
 	if (pSampleData == NULL)
 	{
-		printf("Error opening and reading WAV file");
-		return 0;
+		__android_log_print(ANDROID_LOG_ERROR, TOOLBOX_TAG, "Error opening/reading audio file: %s", filename);
+		*channels = 0;
+		*totalPCMFrameCount = 0;
+		return NULL;
 	}
 	// Sanity check
-	if (*channels < 1)
+	if (*channels < 1 || fs == 0 || *totalPCMFrameCount == 0 || *totalPCMFrameCount > MAX_IR_FRAMES)
 	{
-		printf("Invalid audio channels count");
+		__android_log_print(ANDROID_LOG_ERROR, TOOLBOX_TAG, "Invalid audio params ch=%u fs=%u frames=%llu",
+			*channels, fs, (unsigned long long)*totalPCMFrameCount);
 		free(pSampleData);
-		return 0;
-	}
-	if ((*totalPCMFrameCount <= 0) || (*totalPCMFrameCount <= 0))
-	{
-		printf("Invalid audio sample rate / frame count");
-		free(pSampleData);
-		return 0;
+		*channels = 0;
+		*totalPCMFrameCount = 0;
+		return NULL;
 	}
 	double ratio = targetFs / (double)fs;
 	if (ratio != 1.0)
 	{
-		int compressedLen = (int)ceil(*totalPCMFrameCount * ratio);
-		float *tmpBuf = (float*)malloc(compressedLen * *channels * sizeof(float));
-		memset(tmpBuf, 0, compressedLen * *channels * sizeof(float));
-		JamesDSPOfflineResampling(pSampleData, tmpBuf, *totalPCMFrameCount, compressedLen, *channels, ratio, resampleQuality);
-		*totalPCMFrameCount = compressedLen;
+		if (ratio < (1.0 / 256.0) || ratio > 256.0)
+		{
+			__android_log_print(ANDROID_LOG_ERROR, TOOLBOX_TAG, "Resample ratio out of range: %f", ratio);
+			free(pSampleData);
+			*channels = 0;
+			*totalPCMFrameCount = 0;
+			return NULL;
+		}
+		drwav_uint64 compressedLen = (drwav_uint64)ceil((double)(*totalPCMFrameCount) * ratio);
+		if (compressedLen == 0 || compressedLen > MAX_IR_FRAMES)
+		{
+			__android_log_print(ANDROID_LOG_ERROR, TOOLBOX_TAG, "Resampled IR too long: %llu", (unsigned long long)compressedLen);
+			free(pSampleData);
+			*channels = 0;
+			*totalPCMFrameCount = 0;
+			return NULL;
+		}
+		size_t outBytes = (size_t)compressedLen * (size_t)(*channels) * sizeof(float);
+		float *tmpBuf = (float*)malloc(outBytes);
+		if (!tmpBuf)
+		{
+			free(pSampleData);
+			*channels = 0;
+			*totalPCMFrameCount = 0;
+			return NULL;
+		}
+		memset(tmpBuf, 0, outBytes);
+		long genFrames = JamesDSPOfflineResampling(pSampleData, tmpBuf, (size_t)*totalPCMFrameCount, (size_t)compressedLen, (int)*channels, ratio, resampleQuality);
 		free(pSampleData);
+		if (genFrames <= 0)
+		{
+			free(tmpBuf);
+			*channels = 0;
+			*totalPCMFrameCount = 0;
+			return NULL;
+		}
+		*totalPCMFrameCount = (drwav_uint64)genFrames;
 		return tmpBuf;
 	}
 	return pSampleData;
 }
 
 int validateAdvImpParameter(int frameCount, int convMode, jint* advSetPtr, jsize advSetSize) {
+	if (frameCount <= 0 || !advSetPtr || advSetSize < 6)
+		return 0;
 	int frameCountGE8 = frameCount < 8 ? 8 : frameCount;
-    int splittedBufferSize = convMode == 2 ? (2 * frameCountGE8) : frameCount;
-    for(int i = 2; i < advSetSize; i++) {
-        if(advSetPtr[i] >= splittedBufferSize || advSetPtr[i] < 0)
-            return 0;
-    }
-    return 1;
+	int splittedBufferSize = convMode == 2 ? (2 * frameCountGE8) : frameCount;
+	for(int i = 2; i < advSetSize; i++) {
+		if(advSetPtr[i] >= splittedBufferSize || advSetPtr[i] < 0)
+			return 0;
+	}
+	return 1;
 }
 
 JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ReadImpulseResponseToFloat
 (JNIEnv *env, jobject obj, jstring path, jint targetSampleRate, jintArray jImpInfo, jint convMode, jintArray jadvParam)
 {
-	const char *mIRFileName = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
-	unsigned int channels;
-	drwav_uint64 frameCount;
-	float *pFrameBuffer = loadAudioFile(mIRFileName, targetSampleRate, &channels, &frameCount, 1);
-	if (channels == 0 || channels == 3 || channels > 4)
+	if (!path || !jImpInfo || !jadvParam)
+		return NULL;
+	if ((*env)->GetArrayLength(env, jImpInfo) < 4)
+		return NULL;
+
+	const char *mIRFileName = (*env)->GetStringUTFChars(env, path, NULL);
+	if (!mIRFileName)
+		return NULL;
+
+	float *pFrameBuffer = NULL;
+	jint *javaAdvSetPtr = NULL;
+	jint advSetBuf[6] = { -80, -100, 0, 0, 0, 0 };
+	float *splittedBuffer[4] = { NULL, NULL, NULL, NULL };
+	unsigned int channels = 0;
+	drwav_uint64 frameCount = 0;
+	jfloatArray outbuf = NULL;
+	pthread_t *pthreads = NULL;
+	mpsThread *th = NULL;
+
+	if (strlen(mIRFileName) == 0 || targetSampleRate <= 0)
+		goto cleanup;
+
+	pFrameBuffer = loadAudioFile(mIRFileName, (double)targetSampleRate, &channels, &frameCount, 1);
+	if (!pFrameBuffer || channels == 0 || channels == 3 || channels > 4 || frameCount == 0 || frameCount > MAX_IR_FRAMES)
+		goto cleanup;
+
+	jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
+	if (javaAdvSetSize != 6)
+		goto cleanup;
+
+	javaAdvSetPtr = (jint*)(*env)->GetIntArrayElements(env, jadvParam, NULL);
+	if (!javaAdvSetPtr)
+		goto cleanup;
+	memcpy(advSetBuf, javaAdvSetPtr, sizeof(advSetBuf));
+
+	int isAdvSetValid = validateAdvImpParameter((int)frameCount, convMode, advSetBuf, 6);
+	if (!isAdvSetValid)
 	{
-		free(pFrameBuffer);
-		return 0;
+		advSetBuf[0] = -80;
+		advSetBuf[1] = -100;
+		advSetBuf[2] = 0;
+		advSetBuf[3] = 0;
+		advSetBuf[4] = 0;
+		advSetBuf[5] = 0;
+		memcpy(javaAdvSetPtr, advSetBuf, sizeof(advSetBuf));
 	}
-	jint *javaAdvSetPtr = (jint*) (*env)->GetIntArrayElements(env, jadvParam, 0);
-    jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
 
-    if(javaAdvSetSize != 6) {
-        return 0;
-    }
-
-    int isAdvSetValid = validateAdvImpParameter(frameCount, convMode, javaAdvSetPtr, javaAdvSetSize);
-    if(!isAdvSetValid) {
-        // Overwrite invalid advanced params
-        javaAdvSetPtr[0] = -80;
-        javaAdvSetPtr[1] = -100;
-        javaAdvSetPtr[2] = 0;
-        javaAdvSetPtr[3] = 0;
-        javaAdvSetPtr[4] = 0;
-        javaAdvSetPtr[5] = 0;
-    }
-
-	int i;
-	float *splittedBuffer[4];
-	int alloc = frameCount;
+	int alloc = (int)frameCount;
 	if (alloc < 8)
 		alloc = 8;
-	for (i = 0; i < channels; i++)
+	for (unsigned int i = 0; i < channels; i++)
 	{
+		size_t chanFloats = (convMode == 2) ? ((size_t)alloc * 2) : (size_t)frameCount;
+		splittedBuffer[i] = (float*)malloc(chanFloats * sizeof(float));
+		if (!splittedBuffer[i])
+			goto cleanup;
 		if (convMode == 2)
-		{
-			splittedBuffer[i] = (float*)malloc(alloc * 2 * sizeof(float));
-			memset(splittedBuffer[i], 0, alloc * 2 * sizeof(float));
-		}
-		else
-			splittedBuffer[i] = (float*)malloc(frameCount * sizeof(float));
+			memset(splittedBuffer[i], 0, chanFloats * sizeof(float));
 	}
-	channel_splitFloat(pFrameBuffer, frameCount, splittedBuffer, channels);
-    int32_t crc32;
+	channel_splitFloat(pFrameBuffer, (unsigned int)frameCount, splittedBuffer, channels);
+
+	int32_t crc32 = 0;
 	if (convMode > 0)
 	{
 		free(pFrameBuffer);
-		int range[2];
-		float startCutdB = javaAdvSetPtr[0];
-		float endCutdB = javaAdvSetPtr[1];
+		pFrameBuffer = NULL;
+		int range[2] = { 0, (int)frameCount };
+		float startCutdB = (float)advSetBuf[0];
+		float endCutdB = (float)advSetBuf[1];
+		float *outPtr[4] = { NULL, NULL, NULL, NULL };
+		int xLen;
+
 		if (convMode == 1)
-			checkStartEnd(splittedBuffer, channels, frameCount, startCutdB, endCutdB, range);
+		{
+			checkStartEnd(splittedBuffer, (int)channels, (int)frameCount, startCutdB, endCutdB, range);
+			xLen = range[1] - range[0];
+			if (xLen <= 0)
+			{
+				range[0] = 0;
+				range[1] = (int)frameCount;
+				xLen = (int)frameCount;
+			}
+			for (unsigned int i = 0; i < channels; i++)
+			{
+				outPtr[i] = &splittedBuffer[i][range[0]];
+				int shiftAmt = advSetBuf[i + 2];
+				if (shiftAmt < 0 || shiftAmt >= xLen)
+				{
+					shiftAmt = 0;
+					isAdvSetValid = 0;
+				}
+				if (shiftAmt > 0)
+				{
+					circshift(outPtr[i], xLen, shiftAmt);
+					for (int j = 0; j < shiftAmt; j++)
+						outPtr[i][j] = 0.0f;
+				}
+			}
+		}
 		else
 		{
 			range[0] = 0;
 			range[1] = alloc * 2;
-		}
-		float *outPtr[4];
-		int xLen = range[1] - range[0];
-		if (convMode == 1)
-		{
-			checkStartEnd(splittedBuffer, channels, frameCount, startCutdB, endCutdB, range);
-			for (i = 0; i < channels; i++)
-			{
-				outPtr[i] = &splittedBuffer[i][range[0]];
-				circshift(outPtr[i], xLen, javaAdvSetPtr[i + 2]);
-				for (int j = 0; j < javaAdvSetPtr[i + 2] - 1; j++)
-					outPtr[i][j] = 0.0f;
-			}
-		}
-		else
-		{
+			xLen = range[1] - range[0];
 			fftData fd;
 			initMpsFFTData(&fd, xLen, -80.0f);
-			int spawnNthread = channels - 1;
-			if (spawnNthread + 1 > channels)
-				spawnNthread = channels - 1;
-			int taskPerThread = channels / (spawnNthread + 1);
-			pthread_t *pthread = (pthread_t*)malloc(spawnNthread * sizeof(pthread_t));
-			mpsThread *th = (mpsThread*)malloc(spawnNthread * sizeof(mpsThread));
-			for (i = 0; i < spawnNthread; i++)
+			int spawnNthread = (int)channels - 1;
+			if (spawnNthread <= 0)
 			{
-				th[i].rangeMin = (i + 1) * taskPerThread;
-				if (i < spawnNthread - 1)
-					th[i].rangeMax = th[i].rangeMin + taskPerThread;
-				th[i].fd = &fd;
-				th[i].x = splittedBuffer;
-				th[i].y = splittedBuffer;
-				th[i].sampleShift = range[0];
+				mps(&fd, &splittedBuffer[0][range[0]], splittedBuffer[0]);
 			}
-			th[spawnNthread - 1].rangeMax = channels;
-			for (i = 0; i < spawnNthread; i++)
-				pthread_create(&pthread[i], 0, mpsMulticore, &th[i]);
-			for (i = 0; i < taskPerThread; i++)
-				mps(&fd, &splittedBuffer[i][range[0]], splittedBuffer[i]);
-			for (i = 0; i < spawnNthread; i++)
-				pthread_join(pthread[i], 0);
-			free(pthread);
-			free(th);
+			else
+			{
+				int taskPerThread = (int)channels / (spawnNthread + 1);
+				pthreads = (pthread_t*)malloc((size_t)spawnNthread * sizeof(pthread_t));
+				th = (mpsThread*)malloc((size_t)spawnNthread * sizeof(mpsThread));
+				if (!pthreads || !th)
+				{
+					freeMpsFFTData(&fd);
+					goto cleanup;
+				}
+				for (int i = 0; i < spawnNthread; i++)
+				{
+					th[i].rangeMin = (i + 1) * taskPerThread;
+					if (i < spawnNthread - 1)
+						th[i].rangeMax = th[i].rangeMin + taskPerThread;
+					th[i].fd = &fd;
+					th[i].x = splittedBuffer;
+					th[i].y = splittedBuffer;
+					th[i].sampleShift = range[0];
+				}
+				th[spawnNthread - 1].rangeMax = (int)channels;
+				for (int i = 0; i < spawnNthread; i++)
+					pthread_create(&pthreads[i], 0, mpsMulticore, &th[i]);
+				for (int i = 0; i < taskPerThread; i++)
+					mps(&fd, &splittedBuffer[i][range[0]], splittedBuffer[i]);
+				for (int i = 0; i < spawnNthread; i++)
+					pthread_join(pthreads[i], 0);
+				free(pthreads);
+				pthreads = NULL;
+				free(th);
+				th = NULL;
+			}
 			freeMpsFFTData(&fd);
-			checkStartEnd(splittedBuffer, channels, alloc, startCutdB, endCutdB, range);
+			checkStartEnd(splittedBuffer, (int)channels, alloc, startCutdB, endCutdB, range);
 			xLen = range[1];
-			for (i = 0; i < channels; i++)
+			if (xLen <= 0 || xLen > alloc)
+				xLen = alloc;
+			for (unsigned int i = 0; i < channels; i++)
 			{
 				outPtr[i] = &splittedBuffer[i][0];
-				circshift(outPtr[i], xLen, javaAdvSetPtr[i + 2]);
-				for (int j = 0; j < javaAdvSetPtr[i + 2] - 1; j++)
-					outPtr[i][j] = 0.0f;
+				int shiftAmt = advSetBuf[i + 2];
+				if (shiftAmt < 0 || shiftAmt >= xLen)
+				{
+					shiftAmt = 0;
+					isAdvSetValid = 0;
+				}
+				if (shiftAmt > 0)
+				{
+					circshift(outPtr[i], xLen, shiftAmt);
+					for (int j = 0; j < shiftAmt; j++)
+						outPtr[i][j] = 0.0f;
+				}
 			}
 		}
-		unsigned int totalFrames = xLen * channels;
-		frameCount = xLen;
+		size_t totalFrames = (size_t)xLen * (size_t)channels;
+		frameCount = (drwav_uint64)xLen;
 		pFrameBuffer = (float*)malloc(totalFrames * sizeof(float));
-        crc32 = channel_joinFloat_crc(outPtr, channels, pFrameBuffer, xLen);
+		if (!pFrameBuffer)
+			goto cleanup;
+		crc32 = channel_joinFloat_crc(outPtr, channels, pFrameBuffer, (unsigned int)xLen);
 	}
 	else
 	{
-		for (i = 0; i < channels; i++)
+		int xLen = (int)frameCount;
+		for (unsigned int i = 0; i < channels; i++)
 		{
-			circshift(splittedBuffer[i], frameCount, javaAdvSetPtr[i + 2]);
-			for (int j = 0; j < javaAdvSetPtr[i + 2] - 1; j++)
-				splittedBuffer[i][j] = 0.0f;
+			int shiftAmt = advSetBuf[i + 2];
+			if (shiftAmt < 0 || shiftAmt >= xLen)
+			{
+				shiftAmt = 0;
+				isAdvSetValid = 0;
+			}
+			if (shiftAmt > 0)
+			{
+				circshift(splittedBuffer[i], xLen, shiftAmt);
+				for (int j = 0; j < shiftAmt; j++)
+					splittedBuffer[i][j] = 0.0f;
+			}
 		}
-        crc32 = channel_joinFloat_crc(splittedBuffer, channels, pFrameBuffer, frameCount);
+		crc32 = channel_joinFloat_crc(splittedBuffer, channels, pFrameBuffer, (unsigned int)frameCount);
 	}
-	for (i = 0; i < channels; i++)
-		free(splittedBuffer[i]);
-	(*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, 0);
-	jint *javaBasicInfoPtr = (jint*) (*env)->GetIntArrayElements(env, jImpInfo, 0);
-	javaBasicInfoPtr[0] = (int)channels;
-	javaBasicInfoPtr[1] = (int)frameCount;
-	javaBasicInfoPtr[2] = (int)crc32;
-    javaBasicInfoPtr[3] = (int)isAdvSetValid;
-    (*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, javaBasicInfoPtr);
-	jfloatArray outbuf;
-	int frameCountTotal = channels * frameCount;
-	size_t bufferSize = frameCountTotal * sizeof(float);
-	outbuf = (*env)->NewFloatArray(env, (jsize)frameCountTotal);
-	(*env)->SetFloatArrayRegion(env, outbuf, 0, (jsize)frameCountTotal, pFrameBuffer);
-	free(pFrameBuffer);
+
+	jint infoBuf[4] = {
+		(jint)channels,
+		(jint)frameCount,
+		(jint)crc32,
+		(jint)isAdvSetValid
+	};
+	(*env)->SetIntArrayRegion(env, jImpInfo, 0, 4, infoBuf);
+
+	jsize frameCountTotal = (jsize)(channels * (unsigned int)frameCount);
+	outbuf = (*env)->NewFloatArray(env, frameCountTotal);
+	if (outbuf)
+		(*env)->SetFloatArrayRegion(env, outbuf, 0, frameCountTotal, pFrameBuffer);
+
+cleanup:
+	for (unsigned int i = 0; i < 4; i++)
+	{
+		if (splittedBuffer[i])
+			free(splittedBuffer[i]);
+	}
+	if (pthreads)
+		free(pthreads);
+	if (th)
+		free(th);
+	if (pFrameBuffer)
+		free(pFrameBuffer);
+	if (javaAdvSetPtr)
+		(*env)->ReleaseIntArrayElements(env, jadvParam, javaAdvSetPtr, isAdvSetValid ? JNI_ABORT : 0);
+	(*env)->ReleaseStringUTFChars(env, path, mIRFileName);
 	return outbuf;
 }
 JNIEXPORT jstring JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_OfflineAudioResample
 (JNIEnv *env, jobject obj, jstring path, jstring filename, jint targetSampleRate)
 {
-	const char *jnipath = (*env)->GetStringUTFChars(env, path, 0);
-	if (strlen(jnipath) <= 0) return 0;
-	const char *mIRFileName = (*env)->GetStringUTFChars(env, filename, 0);
-	if (strlen(mIRFileName) <= 0) return 0;
-	size_t needed = snprintf(NULL, 0, "%s%s", jnipath, mIRFileName) + 1;
-	char *filenameIR = malloc(needed);
+	if (!path || !filename || targetSampleRate <= 0)
+		return NULL;
+	const char *jnipath = (*env)->GetStringUTFChars(env, path, NULL);
+	if (!jnipath)
+		return NULL;
+	if (strlen(jnipath) == 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return NULL;
+	}
+	const char *mIRFileName = (*env)->GetStringUTFChars(env, filename, NULL);
+	if (!mIRFileName)
+	{
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return NULL;
+	}
+	if (strlen(mIRFileName) == 0)
+	{
+		(*env)->ReleaseStringUTFChars(env, filename, mIRFileName);
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return NULL;
+	}
+	size_t needed = (size_t)snprintf(NULL, 0, "%s%s", jnipath, mIRFileName) + 1;
+	char *filenameIR = (char*)malloc(needed);
+	if (!filenameIR)
+	{
+		(*env)->ReleaseStringUTFChars(env, filename, mIRFileName);
+		(*env)->ReleaseStringUTFChars(env, path, jnipath);
+		return NULL;
+	}
 	snprintf(filenameIR, needed, "%s%s", jnipath, mIRFileName);
-	unsigned int channels;
-	drwav_uint64 frameCount;
-	float *pFrameBuffer = loadAudioFile(filenameIR, targetSampleRate, &channels, &frameCount, 0);
+	unsigned int channels = 0;
+	drwav_uint64 frameCount = 0;
+	float *pFrameBuffer = loadAudioFile(filenameIR, (double)targetSampleRate, &channels, &frameCount, 0);
 	free(filenameIR);
+	filenameIR = NULL;
 	if (!pFrameBuffer)
 	{
-		needed = snprintf(NULL, 0, "Invalid") + 1;
-		filenameIR = malloc(needed);
-		snprintf(filenameIR, needed, "Invalid");
+		filenameIR = strdup("Invalid");
 	}
 	else
 	{
-		needed = snprintf(NULL, 0, "%s%d_%s", jnipath, targetSampleRate, mIRFileName) + 1;
-		filenameIR = malloc(needed);
-		snprintf(filenameIR, needed, "%s%d_%s", jnipath, targetSampleRate, mIRFileName);
-		drwav pWav;
-		drwav_data_format format;
-		format.container = drwav_container_riff;
-		format.format = DR_WAVE_FORMAT_IEEE_FLOAT;
-		format.channels = channels;
-		format.sampleRate = targetSampleRate;
-		format.bitsPerSample = 32;
-		unsigned int fail = drwav_init_file_write(&pWav, filenameIR, &format, 0);
-		drwav_uint64 framesWritten = drwav_write_pcm_frames(&pWav, frameCount, pFrameBuffer);
-		drwav_uninit(&pWav);
+		needed = (size_t)snprintf(NULL, 0, "%s%d_%s", jnipath, targetSampleRate, mIRFileName) + 1;
+		filenameIR = (char*)malloc(needed);
+		if (filenameIR)
+		{
+			snprintf(filenameIR, needed, "%s%d_%s", jnipath, targetSampleRate, mIRFileName);
+			drwav pWav;
+			drwav_data_format format;
+			format.container = drwav_container_riff;
+			format.format = DR_WAVE_FORMAT_IEEE_FLOAT;
+			format.channels = channels;
+			format.sampleRate = (drwav_uint32)targetSampleRate;
+			format.bitsPerSample = 32;
+			if (!drwav_init_file_write(&pWav, filenameIR, &format, 0))
+			{
+				free(filenameIR);
+				filenameIR = strdup("Invalid");
+			}
+			else
+			{
+				drwav_write_pcm_frames(&pWav, frameCount, pFrameBuffer);
+				drwav_uninit(&pWav);
+			}
+		}
 		free(pFrameBuffer);
 	}
-	(*env)->ReleaseStringUTFChars(env, path, jnipath);
 	(*env)->ReleaseStringUTFChars(env, filename, mIRFileName);
-	jstring finalName = (*env)->NewStringUTF(env, filenameIR);
+	(*env)->ReleaseStringUTFChars(env, path, jnipath);
+	jstring finalName = filenameIR ? (*env)->NewStringUTF(env, filenameIR) : NULL;
 	free(filenameIR);
 	return finalName;
 }
@@ -627,8 +807,8 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	jfloat *javaResponsePtr = (jfloat*) (*env)->GetFloatArrayElements(env, response, 0);
 	memcpy(freq + 1, javaFreqPtr, NUMPTS * sizeof(double));
 	memcpy(gain + 1, javaGainPtr, NUMPTS * sizeof(double));
-	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+	(*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+	(*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 	freq[0] = 0.0;
 	gain[0] = gain[1];
 	freq[NUMPTS + 1] = 24000.0;
@@ -648,8 +828,8 @@ JNIEXPORT jint JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 	{
 		javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 	}
-	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-	(*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+	(*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+	(*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 	return 0;
 }
 
@@ -665,8 +845,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
 
     memcpy(freqComp + 1, javaFreqPtr, NUMPTS_DRS * sizeof(double));
     memcpy(gainComp + 1, javaGainPtr, NUMPTS_DRS * sizeof(double));
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, javaFreqPtr, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, javaGainPtr, JNI_ABORT);
 
     freqComp[0] = 0.0;
     gainComp[0] = gainComp[1];
@@ -677,8 +857,8 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for (int i = 0; i < queryPts; i++)
         javaResponsePtr[i] = (float)getValueAt(&lerpPtr->cb, javadispFreqPtr[i]);
 
-    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, 0);
-    (*env)->SetFloatArrayRegion(env, response, 0, queryPts, javaResponsePtr);
+    (*env)->ReleaseDoubleArrayElements(env, dispFreq, javadispFreqPtr, JNI_ABORT);
+    (*env)->ReleaseFloatArrayElements(env, response, javaResponsePtr, 0);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerCplx(JNIEnv *env, jobject obj, jint srate, jint order, jdoubleArray jfreq, jdoubleArray jgain, jint nPts, jdoubleArray jdispFreq, jdoubleArray jcplxRe, jdoubleArray jcplxIm)
@@ -707,11 +887,11 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
         HSHOResponse(48000.0, designFreq, (unsigned int)order, dB, overallGain, nPts, dispFreq, cplxRe, cplxIm);
     }
 
-    (*env)->SetDoubleArrayRegion(env, jcplxRe, 0, nPts, cplxRe);
-    (*env)->SetDoubleArrayRegion(env, jcplxIm, 0, nPts, cplxIm);
-    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jfreq, freqs, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jgain, gains, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jdispFreq, dispFreq, JNI_ABORT);
 }
 
 JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpResToolbox_ComputeIIREqualizerResponse(JNIEnv *env, jobject obj, jint nPts, jdoubleArray jcplxRe, jdoubleArray jcplxIm, jfloatArray jresponse)
@@ -722,7 +902,7 @@ JNIEXPORT void JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_JdspImpR
     for(int i = 0; i < nPts; i++) {
         response[i] = 20.0f * log10f(hypot(cplxRe[i], cplxIm[i]));
     }
-    (*env)->SetFloatArrayRegion(env, jresponse, 0, nPts, response);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, 0);
-    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, 0);
+    (*env)->ReleaseFloatArrayElements(env, jresponse, response, 0);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxRe, cplxRe, JNI_ABORT);
+    (*env)->ReleaseDoubleArrayElements(env, jcplxIm, cplxIm, JNI_ABORT);
 }

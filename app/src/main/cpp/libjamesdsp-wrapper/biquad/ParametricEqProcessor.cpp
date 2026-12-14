@@ -20,51 +20,63 @@ ParametricEqProcessor::~ParametricEqProcessor()
 
 void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* bands, size_t count, double preampDb)
 {
+    if (!std::isfinite(sr) || sr <= 0.0)
+    {
+        auto empty = std::make_shared<ChainConfig>();
+        empty->preampLinear = 1.0;
+        std::atomic_store(&publishedChain, std::shared_ptr<ChainConfig>(std::move(empty)));
+        return;
+    }
+
     sampleRate = sr;
+    double safePreampDb = std::isfinite(preampDb) ? std::clamp(preampDb, -60.0, 24.0) : 0.0;
 
     // Build the new chain out-of-line, then publish it atomically. The audio
     // thread keeps a shared reference to the previous chain until its current
     // block finishes, so reconfiguring during playback is safe.
     auto next = std::make_shared<ChainConfig>();
-    next->preampLinear = std::pow(10.0, preampDb / 20.0);
+    next->preampLinear = std::pow(10.0, safePreampDb / 20.0);
+    if (!std::isfinite(next->preampLinear))
+        next->preampLinear = 1.0;
     next->bands.reserve(count);
 
+    double nyquist = sampleRate * 0.5;
     for (size_t i = 0; i < count; ++i)
     {
         const auto& cfg = bands[i];
         if (!cfg.enabled)
             continue;
 
-        BandState state;
-        state.channelMode = cfg.channelMode;
-        state.enabled = true;
-        state.isPreamp = false;
-        state.preampLinear = 1.0;
-
         // Preamp bands are flat frequency-independent gain stages (ported
         // from EqualizerAPO's PreampFilter). They apply 10^(gain/20) to the
         // sample directly, without any biquad coloring.
         if (cfg.filterType == PEQ_PREAMP)
         {
+            if (!std::isfinite(cfg.gain))
+                continue;
+            double preampBandDb = std::clamp(cfg.gain, -60.0, 24.0);
+            BandState state;
+            state.channelMode = cfg.channelMode;
+            state.enabled = true;
             state.isPreamp = true;
-            state.preampLinear = std::pow(10.0, cfg.gain / 20.0);
+            state.preampLinear = std::pow(10.0, preampBandDb / 20.0);
+            if (!std::isfinite(state.preampLinear))
+                continue;
             next->bands.push_back(std::move(state));
             continue;
         }
 
-        // Clamp frequency to valid range for the sample rate
-        double freq = cfg.frequency;
-        double nyquist = sampleRate * 0.5;
-        if (freq < 1.0) freq = 1.0;
-        if (freq > nyquist * 0.98) freq = nyquist * 0.98;
+        // Skip non-finite or out-of-domain bands so they remain inert (matching BiquadUtils.isFilterInputValid).
+        if (!std::isfinite(cfg.frequency) || !std::isfinite(cfg.gain) || !std::isfinite(cfg.q) ||
+            cfg.frequency <= 0.0 || cfg.q <= 0.0 || cfg.frequency >= nyquist * 0.999)
+            continue;
 
-        // Clamp Q
-        double q = cfg.q;
-        if (q < 0.1) q = 0.1;
-        if (q > 24.0) q = 24.0;
+        double freq = std::clamp(cfg.frequency, 1.0, nyquist * 0.98);
+        double q = std::clamp(cfg.q, 0.1, 24.0);
 
         BiQuad::Type bqt = toBiQuadType(cfg.filterType);
         const bool isCutoff = cfg.filterType == PEQ_LOW_PASS || cfg.filterType == PEQ_HIGH_PASS;
+        double bandGain = isCutoff ? 0.0 : std::clamp(cfg.gain, -40.0, 40.0);
 
         // Cutoffs expand into a Butterworth cascade: one biquad per 12 dB/octave
         // of slope, because a single biquad rolls off at 12 dB/octave, which
@@ -72,15 +84,12 @@ void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* b
         // section Qs are the Butterworth values for the resulting order; the
         // band's own Q rides on the last section only, so it still adds
         // resonance at the corner (for a single section the formula returns
-        // the user's Q unchanged). The gain field carries the slope for
-        // cutoffs; bands saved before it existed carry 0 there and come back
-        // at the default. Mirrors BiquadUtils.cascadeFor exactly - if one
-        // changes the other must, or the drawn curve stops being the applied
-        // one. (Port of RootlessViPER4Android 5ea9281, GPL-3.0.)
+        // the user's Q unchanged). Clamp sectionQ to [0.1, 24.0] to avoid
+        // pole blowup (~173 at 96 dB/oct + Q=24).
         int sections = 1;
         if (isCutoff)
         {
-            double slope = cfg.gain < 6.0 ? 48.0 : cfg.gain;
+            double slope = cfg.gain < 6.0 ? 48.0 : std::clamp(cfg.gain, 6.0, 96.0);
             int stages = (int)(slope / 12.0 + 0.5);
             if (stages < 1) stages = 1;
             if (stages > 8) stages = 8;
@@ -95,6 +104,7 @@ void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* b
                 sectionQ = 1.0 / (2.0 * std::cos((2.0 * k + 1.0) * kPi / (4.0 * sections)));
                 if (k == sections - 1)
                     sectionQ *= q / 0.70710678;
+                sectionQ = std::clamp(sectionQ, 0.1, 24.0);
             }
 
             BandState state;
@@ -105,8 +115,10 @@ void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* b
 
             // Create biquads with Q mode (isBandwidthOrS = false); cutoffs run
             // at 0 dB because their slope lives in the number of sections.
-            state.bqL = BiQuad(bqt, isCutoff ? 0.0 : cfg.gain, freq, sampleRate, sectionQ, false);
-            state.bqR = BiQuad(bqt, isCutoff ? 0.0 : cfg.gain, freq, sampleRate, sectionQ, false);
+            state.bqL = BiQuad(bqt, bandGain, freq, sampleRate, sectionQ, false);
+            state.bqR = BiQuad(bqt, bandGain, freq, sampleRate, sectionQ, false);
+            if (!state.bqL.hasFiniteCoefficients() || !state.bqR.hasFiniteCoefficients())
+                continue;
 
             next->bands.push_back(std::move(state));
         }

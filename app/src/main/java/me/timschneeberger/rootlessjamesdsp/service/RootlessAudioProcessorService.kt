@@ -42,9 +42,11 @@ import androidx.lifecycle.asLiveData
 import dev.rikka.tools.refine.Refine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
@@ -275,6 +277,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             if (removedDevices.any { it.isSink && isUsbAudioDevice(it) }) {
                 activeUsbHardwareSampleRate = 0
                 usbRouteChangedPending = true
+                cancelPendingUsbHardwareRateReconfiguration()
             }
             val currentDevice = routingObserver.refreshCurrentDevice()
             mainHandler.removeCallbacks(outputRouteUpdateRunnable)
@@ -346,7 +349,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var ioErrorRestartCount = 0
     @Volatile
     private var dspBlowupRecoveryCount = 0
+    @Volatile
     private var usbHardwareRateReconfigurationPending = false
+    private var usbReconfigRunnable: Runnable? = null
+    private var usbReconfigJob: Job? = null
     private var sampleRateDetectionGeneration = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private var preferredUsbMixerDevice: AudioDeviceInfo? = null
@@ -389,7 +395,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     // Active AudioTrack reference for smooth volume control
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
+    @Volatile
     private var smoothVolumeEnabled = false
+    @Volatile
     private var smoothVolumeDb = 0.0
 
     // Termination flags
@@ -653,6 +661,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         isReleasingProjection = true
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        cancelPendingUsbHardwareRateReconfiguration()
         pendingProfilePauseDevice = null
 
         // Сервис уничтожен — DSP больше не обрабатывает звук
@@ -703,6 +712,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         routingObserver.unregisterOnRoutingChangeListener(routingChangedCallback)
         mainHandler.removeCallbacks(outputRouteUpdateRunnable)
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        cancelPendingUsbHardwareRateReconfiguration()
         pendingProfilePauseDevice = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             unregisterPreferredMixerAttributesListener()
@@ -974,6 +984,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 if (AndroidEq.configure(androidEqSettings(processingMode))) {
                     if (isRunning) restartRecording()
                 }
+            }
+            getString(R.string.key_smooth_volume_enabled) -> {
+                val enabled = preferences.get<Boolean>(R.string.key_smooth_volume_enabled)
+                smoothVolumeEnabled = enabled
+                if (!enabled) {
+                    smoothVolumeDb = 0.0
+                }
+                Timber.i("Smooth volume enabled set to $enabled")
+                applySmoothVolume()
             }
         }
     }
@@ -2112,6 +2131,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         isPausedForProfile = true
         projectionRequestInFlight = false
         mainHandler.removeCallbacks(pendingProfilePauseStopRetry)
+        cancelPendingUsbHardwareRateReconfiguration()
         notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
 
         val stopCompleted = if (wasRunning) {
@@ -2308,32 +2328,74 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         return preferences.get<String>(R.string.key_audioformat_rootless_usb_rate_mode) != "0"
     }
 
+    private fun cancelPendingUsbHardwareRateReconfiguration() {
+        usbReconfigRunnable?.let { mainHandler.removeCallbacks(it) }
+        usbReconfigRunnable = null
+        usbReconfigJob?.cancel()
+        usbReconfigJob = null
+        usbHardwareRateReconfigurationPending = false
+    }
+
     private fun scheduleUsbHardwareRateReconfiguration() {
         if (usbHardwareRateReconfigurationPending || !isRunning || !isUsbOutputConnected()) return
+        cancelPendingUsbHardwareRateReconfiguration()
         usbHardwareRateReconfigurationPending = true
 
         // Release our own USB stream so AudioFlinger exposes the rate selected by the
         // captured source application's remaining (silenced) hardware stream.
-        val captureStopped = stopRecording()
+        var captureStopped = stopRecording()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             clearPreferredUsbMixer()
         }
 
-        mainHandler.postDelayed({
-            applicationScope.launch(Dispatchers.IO) {
-                val hardwareRate = UsbHardwareSampleRateDetector.detect(
-                    this@RootlessAudioProcessorService
-                )
+        val runnable = Runnable {
+            usbReconfigRunnable = null
+            if (isServiceDisposing || isPausedForProfile || !isUsbOutputConnected()) {
+                usbHardwareRateReconfigurationPending = false
+                if (captureStopped) isProcessorDisposing = false
+                return@Runnable
+            }
+            usbReconfigJob = applicationScope.launch(Dispatchers.IO) {
+                val hardwareRate = try {
+                    withTimeoutOrNull(3000L) {
+                        UsbHardwareSampleRateDetector.detect(
+                            this@RootlessAudioProcessorService
+                        )
+                    } ?: run {
+                        Timber.w("USB hardware sample rate detection timed out")
+                        0
+                    }
+                } catch (t: Throwable) {
+                    if (t !is kotlinx.coroutines.CancellationException) {
+                        Timber.w(t, "USB hardware sample rate detection failed")
+                    }
+                    0
+                }
                 mainHandler.post {
+                    usbReconfigJob = null
                     usbHardwareRateReconfigurationPending = false
-                    if (isServiceDisposing) return@post
-                    // Флаг сбрасываем только если поток реально завершился (BUG-02)
-                    if (captureStopped) isProcessorDisposing = false
-                    activeUsbHardwareSampleRate = hardwareRate
+                    if (isServiceDisposing || isPausedForProfile) {
+                        if (captureStopped) isProcessorDisposing = false
+                        return@post
+                    }
+                    if (!captureStopped && isRunning) {
+                        captureStopped = stopRecording()
+                    }
+                    if (!captureStopped && isRunning) {
+                        Timber.w("USB rate reconfig: previous capture thread still stopping; deferring")
+                        mainHandler.postDelayed(outputRouteUpdateRunnable, USB_ROUTE_SETTLE_DELAY_MS)
+                        return@post
+                    }
+                    isProcessorDisposing = false
+                    if (hardwareRate > 0) {
+                        activeUsbHardwareSampleRate = hardwareRate
+                    }
                     startRecording()
                 }
             }
-        }, USB_HARDWARE_RATE_SETTLE_DELAY_MS)
+        }
+        usbReconfigRunnable = runnable
+        mainHandler.postDelayed(runnable, USB_HARDWARE_RATE_SETTLE_DELAY_MS)
     }
 
     private fun buildOutputAudioFormat(encoding: Int, sampleRate: Int): AudioFormat {

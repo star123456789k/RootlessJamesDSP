@@ -270,11 +270,12 @@ object BiquadUtils {
         if (!isCutoff)
             return listOf(computeCoefficients(band.frequency, band.gain, band.q, band.filterType, sampleRate))
 
-        val slope = if (band.gain < 6.0) 48.0 else band.gain
+        val slope = if (band.gain < 6.0) 48.0 else band.gain.coerceIn(6.0, 96.0)
         val stages = (slope / 12.0).roundToInt().coerceIn(1, 8)
         return (0 until stages).map { k ->
             var q = 1.0 / (2.0 * cos((2.0 * k + 1.0) * PI / (4.0 * stages)))
             if (k == stages - 1) q *= band.q / 0.70710678
+            q = q.coerceIn(0.1, 24.0)
             computeCoefficients(band.frequency, 0.0, q, band.filterType, sampleRate)
         }
     }
@@ -292,8 +293,7 @@ object BiquadUtils {
             return false
         }
         if (band.filterType == ParametricEqFilterType.PREAMP) return true
-        val coeffs = computeCoefficients(band.frequency, band.gain, band.q, band.filterType, sampleRate)
-        return poleRadius(coeffs) <= NEAR_UNITY_POLE_RADIUS
+        return cascadeFor(band, sampleRate).all { poleRadius(it) <= NEAR_UNITY_POLE_RADIUS }
     }
 
     /**

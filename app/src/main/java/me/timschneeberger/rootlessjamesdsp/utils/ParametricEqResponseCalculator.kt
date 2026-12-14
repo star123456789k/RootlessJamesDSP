@@ -129,11 +129,12 @@ class ParametricEqResponseCalculator(
         if (!isCutoff)
             return listOf(band.gain to band.q)
 
-        val slope = if (band.gain < 6.0) 48.0 else band.gain
+        val slope = if (band.gain < 6.0) 48.0 else band.gain.coerceIn(6.0, 96.0)
         val stages = (slope / 12.0).roundToInt().coerceIn(1, 8)
         return (0 until stages).map { k ->
             var q = 1.0 / (2.0 * cos((2.0 * k + 1.0) * PI / (4.0 * stages)))
             if (k == stages - 1) q *= band.q / 0.70710678
+            q = q.coerceIn(0.1, 24.0)
             0.0 to q
         }
     }
@@ -187,23 +188,27 @@ class ParametricEqResponseCalculator(
         freq: Double, gain: Double, q: Double,
         filterType: ParametricEqFilterType, sr: Double
     ): BiquadCoeffs {
-        // Clamp inputs to safe ranges
+        if (!BiquadUtils.isFilterInputValid(freq, gain, q, filterType, sr)) {
+            return BiquadCoeffs(1.0, 0.0, 0.0, 0.0, 0.0)
+        }
+        if (filterType == ParametricEqFilterType.PREAMP) {
+            val g = 10.0.pow(gain.coerceIn(-60.0, 24.0) / 20.0)
+            return BiquadCoeffs(g, 0.0, 0.0, 0.0, 0.0)
+        }
+
+        // Clamp inputs to safe ranges matching C++ ParametricEqProcessor
         val f = freq.coerceIn(1.0, sr * 0.49)
+        val gainClamped = gain.coerceIn(-40.0, 40.0)
         val qClamped = q.coerceIn(0.1, 24.0)
 
-        val A = 10.0.pow(gain / 40.0)
+        val A = 10.0.pow(gainClamped / 40.0)
         val omega = 2.0 * PI * f / sr
         val sinOmega = sin(omega)
         val cosOmega = cos(omega)
         val alpha = sinOmega / (2.0 * qClamped)
 
         val (b0, b1, b2, a0, a1, a2) = when (filterType) {
-            ParametricEqFilterType.PREAMP -> {
-                // Flat frequency-independent gain stage (ported PreampFilter).
-                // Represented as a degenerate biquad: H(z) = 10^(gain/20).
-                val g = 10.0.pow(gain / 20.0)
-                Sextet(g, 0.0, 0.0, 1.0, 0.0, 0.0)
-            }
+            ParametricEqFilterType.PREAMP -> error("handled above")
             ParametricEqFilterType.PEAKING -> Sextet(
                 1.0 + alpha * A, -2.0 * cosOmega, 1.0 - alpha * A,
                 1.0 + alpha / A, -2.0 * cosOmega, 1.0 - alpha / A

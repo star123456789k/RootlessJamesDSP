@@ -66,7 +66,8 @@ class ParametricEqBandList : ObservableArrayList<ParametricEqBand>() {
                 val type = parts.getOrNull(3)?.toIntOrNull()
                 val channel = parts.getOrNull(4)?.toIntOrNull()
 
-                if (freq != null && gain != null && q != null && type != null) {
+                if (freq != null && gain != null && q != null && type != null &&
+                    freq.isFinite() && gain.isFinite() && q.isFinite()) {
                     this.add(
                         ParametricEqBand(
                             freq,

@@ -784,36 +784,47 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
     DECLARE_DSP_B
 
     int success = 1;
-    if(env->GetArrayLength(impulseResponse) <= 0)
+    if (impulseResponse == nullptr || env->GetArrayLength(impulseResponse) <= 0 ||
+        irFrames <= 0 || (irChannels != 1 && irChannels != 2 && irChannels != 4))
     {
-        LOGW("JamesDspWrapper::setConvolver: Impulse response array is empty. Disabling convolver");
+        if (enable)
+            LOGW("JamesDspWrapper::setConvolver: Invalid or empty impulse response (ch=%d, frames=%d). Disabling convolver", irChannels, irFrames);
         enable = false;
     }
-
-    if(enable)
+    else if (env->GetArrayLength(impulseResponse) < (jlong)irChannels * (jlong)irFrames)
     {
-        if(irFrames <= 0)
-        {
-            LOGW("JamesDspWrapper::setConvolver: Impulse response has zero frames");
-        }
+        LOGE("JamesDspWrapper::setConvolver: array shorter than channels*frames (%d < %d*%d)",
+             env->GetArrayLength(impulseResponse), irChannels, irFrames);
+        enable = false;
+        success = 0;
+    }
 
+    if (enable)
+    {
         LOGD("JamesDspWrapper::setConvolver: Impulse response loaded: channels=%d, frames=%d", irChannels, irFrames);
 
         Convolver1DDisable(dsp);
 
-        auto* nativeImpulse = (env->GetFloatArrayElements(impulseResponse, nullptr));
-        success = Convolver1DLoadImpulseResponse(dsp, nativeImpulse, irChannels, irFrames, 1);
-        env->ReleaseFloatArrayElements(impulseResponse, nativeImpulse, JNI_ABORT);
+        auto* nativeImpulse = env->GetFloatArrayElements(impulseResponse, nullptr);
+        if (nativeImpulse == nullptr)
+        {
+            success = 0;
+        }
+        else
+        {
+            success = Convolver1DLoadImpulseResponse(dsp, nativeImpulse, irChannels, irFrames, 1);
+            env->ReleaseFloatArrayElements(impulseResponse, nativeImpulse, JNI_ABORT);
+        }
     }
 
-    if(enable)
+    if (enable && success > 0)
         Convolver1DEnable(dsp);
     else
         Convolver1DDisable(dsp);
 
-    if(success <= 0)
+    if (success <= 0)
     {
-        LOGD("JamesDspWrapper::setConvolver: Failed to update convolver. Convolver1DLoadImpulseResponse returned an error.");
+        LOGE("JamesDspWrapper::setConvolver: Failed to update convolver. Convolver1DLoadImpulseResponse returned %d", success);
         return false;
     }
 
@@ -1263,6 +1274,15 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setParametricEq
         return true;
     }
 
+    if (!std::isfinite(sampleRate) || sampleRate <= 0.0 ||
+        freqArr == nullptr || gainArr == nullptr || qArr == nullptr ||
+        typeArr == nullptr || chanArr == nullptr)
+    {
+        LOGE("JamesDspWrapper::setParametricEq: invalid sampleRate=%.1f or null arrays", sampleRate);
+        wrapper->parametricEq->setEnabled(false);
+        return false;
+    }
+
     jsize count = env->GetArrayLength(freqArr);
     if (count <= 0 || count != env->GetArrayLength(gainArr) ||
         count != env->GetArrayLength(qArr) ||
@@ -1279,6 +1299,17 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setParametricEq
     auto* qs     = env->GetDoubleArrayElements(qArr, nullptr);
     auto* types  = env->GetIntArrayElements(typeArr, nullptr);
     auto* chans  = env->GetIntArrayElements(chanArr, nullptr);
+
+    if (!freqs || !gains || !qs || !types || !chans)
+    {
+        if (freqs) env->ReleaseDoubleArrayElements(freqArr, freqs, JNI_ABORT);
+        if (gains) env->ReleaseDoubleArrayElements(gainArr, gains, JNI_ABORT);
+        if (qs) env->ReleaseDoubleArrayElements(qArr, qs, JNI_ABORT);
+        if (types) env->ReleaseIntArrayElements(typeArr, types, JNI_ABORT);
+        if (chans) env->ReleaseIntArrayElements(chanArr, chans, JNI_ABORT);
+        wrapper->parametricEq->setEnabled(false);
+        return false;
+    }
 
     std::vector<ParametricEqBandConfig> bands(count);
     for (jsize i = 0; i < count; ++i)

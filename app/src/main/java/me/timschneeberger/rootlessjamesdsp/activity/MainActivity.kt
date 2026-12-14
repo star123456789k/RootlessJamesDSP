@@ -767,7 +767,7 @@ class MainActivity : BaseActivity() {
         var key: Int? = null
         var keyEnable: Int? = null
         when {
-            name.endsWith(".tar") -> {
+            name.endsWith(".tar", ignoreCase = true) -> {
                 // Validate presets
                 StorageUtils.openInputStreamSafe(this, uri)?.use {
                     if (!Preset.validate(it)) {
@@ -781,21 +781,23 @@ class MainActivity : BaseActivity() {
                 titleRes = R.string.intent_import_preset
                 subDir = "Presets"
             }
-            name.endsWith(".eel") -> {
+            name.endsWith(".eel", ignoreCase = true) -> {
                 titleRes = R.string.intent_import_liveprog
                 subDir = "Liveprog"
                 namespace = Constants.PREF_LIVEPROG
                 key = R.string.key_liveprog_file
                 keyEnable = R.string.key_liveprog_enable
             }
-            name.endsWith(".vdc") -> {
+            name.endsWith(".vdc", ignoreCase = true) -> {
                 titleRes = R.string.intent_import_vdc
                 subDir = "DDC"
                 namespace = Constants.PREF_DDC
                 key = R.string.key_ddc_file
                 keyEnable = R.string.key_ddc_enable
             }
-            name.endsWith(".irs") || name.endsWith(".wav") -> {
+            name.endsWith(".irs", ignoreCase = true) ||
+                name.endsWith(".wav", ignoreCase = true) ||
+                name.endsWith(".flac", ignoreCase = true) -> {
                 titleRes = R.string.intent_import_irs
                 subDir = "Convolver"
                 namespace = Constants.PREF_CONVOLVER
@@ -828,7 +830,7 @@ class MainActivity : BaseActivity() {
                     CoroutineScope(Dispatchers.Default).launch {
                         delay(250L)
 
-                        if (name.endsWith(".tar")) {
+                        if (name.endsWith(".tar", ignoreCase = true)) {
                             try {
                                 StorageUtils.openInputStreamSafe(this@MainActivity, uri)?.use {
                                     Preset.load(this@MainActivity, it)
