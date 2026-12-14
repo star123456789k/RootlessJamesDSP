@@ -174,8 +174,8 @@ class PreampCardFragment : Fragment() {
             b.preampStatus.text = getString(R.string.preamp_clipping_warning, safeBaselineDb)
             b.preampStatus.isClickable = true
         } else {
-            b.preampSlider.thumbTintList = defaultThumbTint
-            b.preampSlider.trackActiveTintList = defaultTrackActiveTint
+            defaultThumbTint?.let { b.preampSlider.thumbTintList = it }
+            defaultTrackActiveTint?.let { b.preampSlider.trackActiveTintList = it }
             defaultValueColors?.let { b.preampValue.setTextColor(it) }
             defaultStatusColors?.let { b.preampStatus.setTextColor(it) }
             b.preampStatus.text = if (peakDb > 0.05f || safeBaselineDb < -0.05f) {
