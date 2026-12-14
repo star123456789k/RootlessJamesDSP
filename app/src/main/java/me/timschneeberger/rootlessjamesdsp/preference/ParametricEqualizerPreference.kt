@@ -12,6 +12,7 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.databinding.PreferenceParametricEqualizerBinding
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import timber.log.Timber
@@ -49,7 +50,13 @@ class ParametricEqualizerPreference : Preference {
     }
 
     override fun onAttached() {
-        context.registerLocalReceiver(broadcastReceiver, IntentFilter(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
+        context.registerLocalReceiver(
+            broadcastReceiver,
+            IntentFilter().apply {
+                addAction(Constants.ACTION_PARAMETRIC_EQ_CHANGED)
+                addAction(Constants.ACTION_PREAMP_UPDATED)
+            },
+        )
         super.onAttached()
     }
 
@@ -82,10 +89,8 @@ class ParametricEqualizerPreference : Preference {
         val bands = ParametricEqBandList()
         bands.deserialize(value)
 
-        // Read preamp from SharedPreferences so the main screen preview reflects it
-        val preampDb = context.getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
-            .getFloat(context.getString(R.string.key_peq_preamp), 0f)
-            .toDouble()
+        // Read unified preamp so the main screen preview reflects it
+        val preampDb = UnifiedPreampManager.getPreampDb(context).toDouble()
 
         binding?.layoutEqualizer?.setBands(bands, preampDb)
         try {

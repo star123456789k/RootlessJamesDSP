@@ -22,6 +22,7 @@ import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.BiquadUtils
 import me.timschneeberger.rootlessjamesdsp.utils.ConvolverSampleRateFiles
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
 import java.io.File
@@ -94,11 +95,9 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                 cache.markChangesAsCommitted()
             }
 
+            UnifiedPreampManager.ensureMigrated(context)
             cache.select(Constants.PREF_OUTPUT)
-            val outputControlEnabled = cache.get(R.string.key_output_control_enable, true)
             val outputPostGain = cache.get(R.string.key_output_postgain, 0f)
-            val limiterThreshold = cache.get(R.string.key_limiter_threshold, -0.1f)
-            val limiterRelease = cache.get(R.string.key_limiter_release, 60f)
 
             cache.select(Constants.PREF_COMPANDER)
             val compEnabled = cache.get(R.string.key_compander_enable, false)
@@ -293,12 +292,36 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             // main-PEQ-only bands, silently dropping Squig Live EQ.
             val seen = HashSet<String>()
             targets.retainAll { seen.add(it) }
+            // Run PREF_OUTPUT after Convolver/PEQ/Squig so headroom auto-preamp settles first
+            if (targets.remove(Constants.PREF_OUTPUT)) {
+                targets.add(Constants.PREF_OUTPUT)
+            }
+            val needsHeadroomRecalc = targets.any {
+                it == Constants.PREF_CONVOLVER || it == Constants.PREF_PEQ || it == Constants.PREF_SQUIG
+            }
+            var headroomRecalculated = false
             val succeededNamespaces = ArrayList<String>(targets.size)
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
 
                 val result = when (it) {
-                    Constants.PREF_OUTPUT -> setOutputControl(outputControlEnabled, limiterThreshold, limiterRelease, outputPostGain)
+                    Constants.PREF_OUTPUT -> {
+                        if (needsHeadroomRecalc && !headroomRecalculated) {
+                            headroomRecalculated = true
+                            val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
+                                context = context,
+                                peqEnabled = peqEnabled,
+                                peqBandsStr = peqBandsStr,
+                                squigEnabled = squigEnabled,
+                                squigBandsStr = squigBandsStr,
+                                convolverEnabled = convolverEnabled,
+                                sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
+                            )
+                            setPreamp(effectivePreamp)
+                        } else {
+                            setPreamp(UnifiedPreampManager.getPreampDb(context))
+                        }
+                    }
                     Constants.PREF_COMPANDER -> setCompander(compEnabled, compTimeConst, compGranularity, compTfTransforms, compResponse)
                     Constants.PREF_BASS -> setBassBoost(bassEnabled, bassMaxGain)
                     Constants.PREF_EQ -> setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
@@ -312,7 +335,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                         if (supportsParametricEqCascade()) {
                             setGraphicEq(geqEnabled, geqBands)
                         } else {
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, peqPreamp)
+                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled, peqBandsStr, UnifiedPreampManager.getPreampDb(context))
                         }
                     }
                     Constants.PREF_PEQ -> {
@@ -331,10 +354,9 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                                 squigBandList.deserialize(squigBandsStr)
                                 mergedBands.addAll(squigBandList.toList())
                             }
-                            val mergedPreamp = (if (peqEnabled) peqPreamp else 0f) +
-                                (if (squigEnabled) squigPreamp else 0f)
                             val anyEnabled = peqEnabled || squigEnabled
-                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), mergedPreamp.toDouble(), mergedBands.toList())
+                            // Global preamp runs at the front of the float chain; pass 0.0 here
+                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), 0.0, mergedBands.toList())
                         } else {
                             // Fallback: merge PEQ into GraphicEQ for engines without native PEQ.
                             // Squig bands are merged into the PEQ band string so they reach the
@@ -350,9 +372,16 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                                 merged.addAll(squigBandList.toList())
                                 merged.serialize()
                             } else peqBandsStr
-                            val combinedPreamp = (if (peqEnabled) peqPreamp else 0f) +
-                                (if (squigEnabled) squigPreamp else 0f)
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, combinedPreamp)
+                            val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
+                                context = context,
+                                peqEnabled = peqEnabled,
+                                peqBandsStr = peqBandsStr,
+                                squigEnabled = squigEnabled,
+                                squigBandsStr = squigBandsStr,
+                                convolverEnabled = convolverEnabled,
+                                sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
+                            ).also { headroomRecalculated = true }
+                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, effectivePreamp)
                         }
                     }
                     Constants.PREF_DYNAMICEQ -> {
@@ -394,10 +423,8 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                                 squigBandList.deserialize(squigBandsStr)
                                 mergedBands.addAll(squigBandList.toList())
                             }
-                            val mergedPreamp = (if (peqEnabled) peqPreamp else 0f) +
-                                (if (squigEnabled) squigPreamp else 0f)
                             val anyEnabled = peqEnabled || squigEnabled
-                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), mergedPreamp.toDouble(), mergedBands.toList())
+                            setParametricEqCascade(anyEnabled, sampleRate.toDouble(), 0.0, mergedBands.toList())
                         } else {
                             // Fallback for engines without native PEQ cascade:
                             // merge squig bands into the graphic-eq combined path.
@@ -412,9 +439,16 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                                 merged.addAll(squigBandList.toList())
                                 merged.serialize()
                             } else peqBandsStr
-                            val combinedPreamp = (if (peqEnabled) peqPreamp else 0f) +
-                                (if (squigEnabled) squigPreamp else 0f)
-                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, combinedPreamp)
+                            val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
+                                context = context,
+                                peqEnabled = peqEnabled,
+                                peqBandsStr = peqBandsStr,
+                                squigEnabled = squigEnabled,
+                                squigBandsStr = squigBandsStr,
+                                convolverEnabled = convolverEnabled,
+                                sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
+                            ).also { headroomRecalculated = true }
+                            setGraphicEqCombined(geqEnabled, geqBands, peqEnabled || squigEnabled, combinedBandsStr, effectivePreamp)
                         }
                         true
                     }
@@ -513,7 +547,25 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                 }
             }
 
-            cache.markNamespacesCommitted(succeededNamespaces)
+            if (needsHeadroomRecalc && !headroomRecalculated) {
+                val effectivePreamp = UnifiedPreampManager.recalculateAndMaybeApply(
+                    context = context,
+                    peqEnabled = peqEnabled,
+                    peqBandsStr = peqBandsStr,
+                    squigEnabled = squigEnabled,
+                    squigBandsStr = squigBandsStr,
+                    convolverEnabled = convolverEnabled,
+                    sampleRate = if (sampleRate > 0f) sampleRate.toDouble() else 48000.0,
+                )
+                setPreamp(effectivePreamp)
+            }
+            if (needsHeadroomRecalc) {
+                cache.select(Constants.PREF_OUTPUT)
+                cache.get(R.string.key_output_postgain, 0f)
+                cache.markNamespacesCommitted(succeededNamespaces + Constants.PREF_OUTPUT)
+            } else {
+                cache.markNamespacesCommitted(succeededNamespaces)
+            }
             Timber.i("Preferences synchronized (committed=${succeededNamespaces.size}/${targets.size})")
         }
     }
@@ -574,6 +626,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
         // Handle disabled state before everything else
         if(!enable || !File(path).exists() || File(path).isDirectory) {
+            UnifiedPreampManager.clearIrSpectrum()
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             return true
         }
@@ -616,6 +669,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
         if(imp == null) {
             Timber.e("setConvolver: Failed to read IR")
+            UnifiedPreampManager.clearIrSpectrum()
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.Corrupted)
             return false
@@ -624,6 +678,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         // check frame count
         if(info[1] == 0) {
             Timber.e("setConvolver: IR has no frames")
+            UnifiedPreampManager.clearIrSpectrum()
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.NoFrames)
             return false
@@ -635,6 +690,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid)
         }
 
+        UnifiedPreampManager.updateIrSpectrum(imp, info[0], info[1], targetSampleRate)
         return setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
     }
 
@@ -809,7 +865,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         }
 
     // Effect config
-    abstract fun setOutputControl(enable: Boolean, threshold: Float, release: Float, postGain: Float): Boolean
+    abstract fun setPreamp(preampDb: Float): Boolean
 
     // Smooth volume (root mode): separate output gain stage that stays active
     // even when the user disables the output control card

@@ -20,6 +20,7 @@ class NumberInputBox @JvmOverloads constructor(
 ) : LinearLayout(context, attrs) {
 
     private var onValueChangedListener: ((Float) -> Unit)? = null
+    private var suppressChangeCallback = false
     private val binding: ViewNumberInputBoxBinding
     private val df = DecimalFormat("0", DecimalFormatSymbols.getInstance(Locale.ENGLISH))
 
@@ -33,7 +34,9 @@ class NumberInputBox @JvmOverloads constructor(
         get() = df.maximumFractionDigits
         set(value) {
             df.maximumFractionDigits = value
+            suppressChangeCallback = true
             binding.input.setText(df.format(this.value))
+            suppressChangeCallback = false
         }
     var min: Float = Float.MIN_VALUE
         set(value) {
@@ -53,13 +56,20 @@ class NumberInputBox @JvmOverloads constructor(
                 return
             }
 
-            val str = df.format(newValue)
-            binding.input.setText(str)
+            setValueSilently(newValue)
             onValueChangedListener?.invoke(newValue)
         }
         get() {
             return binding.input.text.toString().toFloatOrNull() ?: 0f
         }
+
+    fun setValueSilently(newValue: Float) {
+        if (this.isInEditMode) return
+        val str = df.format(newValue)
+        suppressChangeCallback = true
+        binding.input.setText(str)
+        suppressChangeCallback = false
+    }
     var suffixText: String = ""
         set(value) {
             field = value
@@ -85,7 +95,7 @@ class NumberInputBox @JvmOverloads constructor(
         override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {}
         override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {}
         override fun afterTextChanged(s: Editable) {
-            if (s.toString().isNotEmpty()) {
+            if (!suppressChangeCallback && s.toString().isNotEmpty()) {
                 onValueChangedListener?.invoke(value)
             }
         }

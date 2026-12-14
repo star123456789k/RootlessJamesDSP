@@ -333,7 +333,19 @@
                 app:suffixText="dB"
                 app:value="0"
                 android:min="-30"
-                android:max="0" />
+                android:max="15" />
+
+            <TextView
+                android:id="@+id/preamp_warning"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="16dp"
+                android:layout_marginBottom="4dp"
+                android:visibility="gone"
+                android:textColor="#D32F2F"
+                android:textStyle="bold"
+                android:textAppearance="?attr/textAppearanceLabelMedium"
+                tools:text="Exceeds safe baseline (-3.5 dB) — tap to reset" />
 
             <me.timschneeberger.rootlessjamesdsp.view.ParametricEqSurface
                 android:id="@+id/equalizer_surface"

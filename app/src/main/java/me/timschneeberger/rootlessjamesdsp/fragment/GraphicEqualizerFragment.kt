@@ -530,10 +530,18 @@ class GraphicEqualizerFragment : Fragment() {
         requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_peq_bands), bandList.serialize())
-            .putFloat(getString(R.string.key_peq_preamp), result.preampDb.toFloat())
-            .commit()
+            .apply()
+        me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager.recalculateFromPrefs(requireContext(), broadcast = false)
+        if (result.preampDb != 0.0) {
+            me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager.setPreampDb(
+                requireContext(),
+                result.preampDb.toFloat(),
+                broadcast = false,
+            )
+        }
 
         // Уведомление DSP-движка и UI об изменении
+        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PREAMP_UPDATED))
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
 
         requireContext().toast(getString(R.string.geq_convert_to_peq_applied, result.bands.size))

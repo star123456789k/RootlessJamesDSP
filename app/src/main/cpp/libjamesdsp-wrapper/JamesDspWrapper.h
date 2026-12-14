@@ -1,6 +1,8 @@
 #ifndef DSPHOST_H
 #define DSPHOST_H
 
+#include <atomic>
+#include <cstdint>
 #include <jni.h>
 #include <vector>
 
@@ -36,6 +38,14 @@ typedef struct
     viper_agc_t* viperAgc;
     cure_t* cure;
     tape_t* tape;
+    // Lock-free linear gains applied with a 64-frame click-free ramp on the
+    // audio thread (unified preamp at the front of the float pipeline and
+    // smooth volume at the end of the float chain before clamping).
+    std::atomic<float> unifiedPreampLinear;
+    float currentPreampLinear;
+    std::atomic<float> smoothVolumeLinear;
+    float currentSmoothVolumeLinear;
+    uint32_t ditherState;
     // Audio-thread-only conversion scratch. Retained across blocks to avoid
     // allocator work and zero-initialisation in the PCM16 real-time path.
     std::vector<float> pcm16Scratch;

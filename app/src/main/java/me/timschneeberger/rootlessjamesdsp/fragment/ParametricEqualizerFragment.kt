@@ -29,6 +29,7 @@ import me.timschneeberger.rootlessjamesdsp.model.ParametricEqChannel
 import me.timschneeberger.rootlessjamesdsp.utils.AudioSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.BiquadUtils
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.showInputAlert
@@ -44,6 +45,7 @@ class ParametricEqualizerFragment : Fragment() {
     private val adapter: ParametricEqBandAdapter
         get() = binding.bandList.adapter as ParametricEqBandAdapter
 
+    private var surfaceClipping = false
     private var editorBandBackup: ParametricEqBand? = null
     private var editorBandUuid: UUID? = null
     private var editorActive = false
@@ -54,7 +56,7 @@ class ParametricEqualizerFragment : Fragment() {
             binding.importFile.isEnabled = !value
             binding.exportFile.isEnabled = !value
             binding.editString.isEnabled = !value
-            binding.liveEq!!.isEnabled = !value && adapter.bands.isNotEmpty()
+            binding.liveEq?.isEnabled = !value && adapter.bands.isNotEmpty()
         }
 
     private val importFileLauncher =
@@ -65,11 +67,14 @@ class ParametricEqualizerFragment : Fragment() {
                     ?.bufferedReader()?.use { it.readText() } ?: return@registerForActivityResult
                 val result = adapter.bands.fromApoString(text)
 
-                // Apply imported preamp
-                binding.preampInput.value = result.preampDb.toFloat()
-                binding.equalizerSurface.setPreampDb(result.preampDb)
-
                 save()
+                if (result.preampDb != 0.0) {
+                    UnifiedPreampManager.setPreampDb(requireContext(), result.preampDb.toFloat(), broadcast = true)
+                }
+                val currentPreamp = UnifiedPreampManager.getPreampDb(requireContext())
+                binding.preampInput.setValueSilently(currentPreamp)
+                binding.equalizerSurface.setBands(adapter.bands, currentPreamp.toDouble())
+                updatePreampWarningState(currentPreamp)
                 updateViewState()
                 val msg = getString(R.string.peq_import_success, adapter.bands.size)
                 var toast = msg
@@ -108,12 +113,26 @@ class ParametricEqualizerFragment : Fragment() {
                         flags = Intent.FLAG_ACTIVITY_CLEAR_TOP
                     })
                 }
+                Constants.ACTION_PREAMP_UPDATED -> {
+                    if (::binding.isInitialized) {
+                        val preamp = UnifiedPreampManager.getPreampDb(requireContext())
+                        binding.preampInput.setValueSilently(preamp)
+                        binding.equalizerSurface.setPreampDb(preamp.toDouble())
+                        updatePreampWarningState(preamp)
+                    }
+                }
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        requireContext().registerLocalReceiver(broadcastReceiver, IntentFilter(Constants.ACTION_PRESET_LOADED))
+        requireContext().registerLocalReceiver(
+            broadcastReceiver,
+            IntentFilter().apply {
+                addAction(Constants.ACTION_PRESET_LOADED)
+                addAction(Constants.ACTION_PREAMP_UPDATED)
+            },
+        )
         super.onCreate(savedInstanceState)
     }
 
@@ -143,11 +162,13 @@ class ParametricEqualizerFragment : Fragment() {
             ) {
                 if (it) {
                     adapter.bands.deserialize(Constants.DEFAULT_PEQ)
-                    binding.preampInput.value = 0f
-                    binding.equalizerSurface.setBands(adapter.bands, 0.0)
-                    updateViewState()
                     editorDiscard()
                     save()
+                    val preamp = UnifiedPreampManager.getPreampDb(requireContext())
+                    binding.preampInput.setValueSilently(preamp)
+                    binding.equalizerSurface.setBands(adapter.bands, preamp.toDouble())
+                    updatePreampWarningState(preamp)
+                    updateViewState()
                 }
             }
         }
@@ -163,12 +184,16 @@ class ParametricEqualizerFragment : Fragment() {
             ) {
                 it?.let { text ->
                     val result = adapter.bands.fromApoString(text)
-                    // Apply parsed preamp
-                    binding.preampInput.value = result.preampDb.toFloat()
-                    binding.equalizerSurface.setPreampDb(result.preampDb)
-                    importWarnings(result)?.let { requireContext().toast(it) }
-                }
-                save()
+                    save()
+                    if (result.preampDb != 0.0) {
+                        UnifiedPreampManager.setPreampDb(requireContext(), result.preampDb.toFloat(), broadcast = true)
+                    }
+                    val currentPreamp = UnifiedPreampManager.getPreampDb(requireContext())
+                    binding.preampInput.setValueSilently(currentPreamp)
+                    binding.equalizerSurface.setBands(adapter.bands, currentPreamp.toDouble())
+                    updatePreampWarningState(currentPreamp)
+                    importWarnings(result)?.let { msg -> requireContext().toast(msg) }
+                } ?: save()
             }
         }
 
@@ -203,7 +228,7 @@ class ParametricEqualizerFragment : Fragment() {
         }
 
         // Live EQ — открытие bottom sheet с интерактивными слайдерами для настройки полос
-        binding.liveEq!!.setOnClickListener {
+        binding.liveEq?.setOnClickListener {
             LiveEqBottomSheet.newInstance(
                 bands = adapter.bands,
                 preampDb = binding.preampInput.value.toDouble(),
@@ -213,8 +238,23 @@ class ParametricEqualizerFragment : Fragment() {
                 onCommit = {
                     // Изменённые полосы уже записаны в adapter.bands через ссылку;
                     // обновляем UI и сохраняем
-                    if (isAdded && view != null)
+                    if (isAdded && view != null) {
+                        save()
+                        val preamp = UnifiedPreampManager.getPreampDb(requireContext())
+                        binding.preampInput.setValueSilently(preamp)
+                        binding.equalizerSurface.setBands(adapter.bands, preamp.toDouble())
+                        updatePreampWarningState(preamp)
                         updateViewState()
+                    }
+                },
+                onPreampUpdate = { db ->
+                    if (isAdded && view != null) {
+                        val valueDb = db.toFloat()
+                        binding.preampInput.setValueSilently(valueDb)
+                        binding.equalizerSurface.setPreampDb(valueDb.toDouble())
+                        UnifiedPreampManager.setPreampDb(requireContext(), valueDb, broadcast = true)
+                        updatePreampWarningState(valueDb)
+                    }
                 }
             ).show(parentFragmentManager, "live_eq")
         }
@@ -286,6 +326,13 @@ class ParametricEqualizerFragment : Fragment() {
             binding.equalizerSurface.setPreampDb(binding.preampInput.value.toDouble())
             savePreamp()
         }
+        binding.preampWarning.setOnClickListener {
+            val safe = UnifiedPreampManager.getSafeBaselineDb(requireContext())
+            binding.preampInput.setValueSilently(safe)
+            binding.equalizerSurface.setPreampDb(safe.toDouble())
+            UnifiedPreampManager.setPreampDb(requireContext(), safe, broadcast = true)
+            updatePreampWarningState(safe)
+        }
 
         // Load band data
         binding.bandList.layoutManager = LinearLayoutManager(requireContext())
@@ -306,17 +353,21 @@ class ParametricEqualizerFragment : Fragment() {
             bands.deserialize(bandString)
         }
 
-        // Load preamp
-        val preampDb = prefs?.getFloat(getString(R.string.key_peq_preamp), 0f) ?: 0f
-        binding.preampInput.value = preampDb
+        // Load unified preamp
+        val preampDb = UnifiedPreampManager.getPreampDb(requireContext())
+        binding.preampInput.setValueSilently(preampDb)
         binding.equalizerSurface.setBands(bands, preampDb.toDouble())
         setupClippingCallback()
+        updatePreampWarningState(preampDb)
 
         binding.bandList.adapter = ParametricEqBandAdapter(bands).apply {
             onItemsChanged = {
-                binding.equalizerSurface.setBands(it.bands, binding.preampInput.value.toDouble())
-                updateViewState()
                 save()
+                val updatedPreamp = UnifiedPreampManager.getPreampDb(requireContext())
+                binding.preampInput.setValueSilently(updatedPreamp)
+                binding.equalizerSurface.setBands(it.bands, updatedPreamp.toDouble())
+                updatePreampWarningState(updatedPreamp)
+                updateViewState()
             }
 
             onItemClicked = { band: ParametricEqBand, _: Int ->
@@ -337,13 +388,31 @@ class ParametricEqualizerFragment : Fragment() {
 
     private fun setupClippingCallback() {
         binding.equalizerSurface.onClippingChanged = { isClipping ->
-            val inputLayout = binding.preampInput
-                .findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.inputLayout)
-            if (isClipping) {
-                inputLayout.boxBackgroundColor = android.graphics.Color.parseColor("#33FF0000")
-            } else {
-                inputLayout.boxBackgroundColor = android.graphics.Color.TRANSPARENT
-            }
+            surfaceClipping = isClipping
+            updatePreampWarningState()
+        }
+    }
+
+    private fun updatePreampWarningState(currentDb: Float = binding.preampInput.value) {
+        if (!::binding.isInitialized) return
+        val ctx = context ?: return
+        val safeBaselineDb = UnifiedPreampManager.getSafeBaselineDb(ctx)
+        val exceedsBaseline = UnifiedPreampManager.isExceedingSafeBaseline(currentDb, safeBaselineDb)
+        val showWarning = exceedsBaseline || surfaceClipping
+
+        val inputLayout = binding.preampInput
+            .findViewById<com.google.android.material.textfield.TextInputLayout>(R.id.inputLayout)
+        if (showWarning) {
+            inputLayout.boxBackgroundColor = android.graphics.Color.parseColor("#33FF0000")
+        } else {
+            inputLayout.boxBackgroundColor = android.graphics.Color.TRANSPARENT
+        }
+
+        if (exceedsBaseline) {
+            binding.preampWarning.text = getString(R.string.peq_preamp_warning, safeBaselineDb)
+            binding.preampWarning.isVisible = true
+        } else {
+            binding.preampWarning.isVisible = false
         }
     }
 
@@ -391,7 +460,7 @@ class ParametricEqualizerFragment : Fragment() {
         binding.bandEdit.isVisible = editorActive
         binding.bandDetailContextButtons.visibility = if (editorActive) View.VISIBLE else View.INVISIBLE
         binding.editCardTitle.text = getString(if (editorActive) R.string.peq_band_editor else R.string.peq_band_list)
-        binding.liveEq!!.isEnabled = !empty && !editorActive
+        binding.liveEq?.isEnabled = !empty && !editorActive
     }
 
     override fun onStop() {
@@ -517,23 +586,26 @@ class ParametricEqualizerFragment : Fragment() {
             getString(if (collapsed) R.string.peq_preview else R.string.peq_preview_collapsed)
     }
 
-    @SuppressLint("ApplySharedPref")
     private fun save() {
         requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
             .edit()
             .putString(getString(R.string.key_peq_bands), adapter.bands.serialize())
-            .putFloat(getString(R.string.key_peq_preamp), binding.preampInput.value)
-            .commit()
+            .apply()
+        val updatedPreamp = UnifiedPreampManager.recalculateFromPrefs(
+            requireContext(),
+            outputSampleRate(),
+            broadcast = true,
+        )
+        binding.preampInput.setValueSilently(updatedPreamp)
+        binding.equalizerSurface.setPreampDb(updatedPreamp.toDouble())
+        updatePreampWarningState(updatedPreamp)
         requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
     }
 
-    @SuppressLint("ApplySharedPref")
     private fun savePreamp() {
-        requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
-            .edit()
-            .putFloat(getString(R.string.key_peq_preamp), binding.preampInput.value)
-            .commit()
-        requireContext().sendLocalBroadcast(Intent(Constants.ACTION_PARAMETRIC_EQ_CHANGED))
+        val preampDb = binding.preampInput.value
+        UnifiedPreampManager.setPreampDb(requireContext(), preampDb, broadcast = true)
+        updatePreampWarningState(preampDb)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

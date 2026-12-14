@@ -3,7 +3,9 @@
 #define TAG "JamesDspWrapper_JNI"
 #include <Log.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <jni.h>
 #include <vector>
@@ -141,14 +143,13 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
 
 
     auto* _dsp = (JamesDSPLib*)malloc(sizeof(JamesDSPLib));
-    memset(_dsp, 0, sizeof(JamesDSPLib));
-
     if(!_dsp)
     {
         LOGE("JamesDspWrapper::ctor: Failed to allocate memory for libjamesdsp class object");
         delete self;
         return 1;
     }
+    memset(_dsp, 0, sizeof(JamesDSPLib));
 
     JamesDSPGlobalMemoryAllocation();
     JamesDSPInit(_dsp, 128, 48000);
@@ -158,11 +159,25 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
         LOGE("JamesDspWrapper::ctor: JamesDSPGetMutexStatus returned false. "
                     "Cannot run safely in multi-threaded environment.");
         JamesDSPFree(_dsp);
+        free(_dsp);
         JamesDSPGlobalMemoryDeallocation();
         delete self;
         return 2;
     }
 
+    // JLimiter and core postGain/smoothVolumeGain are bypassed in the Rootless
+    // pipeline: unified preamp and smooth volume run inside this wrapper's
+    // float pipeline with lock-free atomic updates and headroom guarantees.
+    JamesDSPSetOutputControlEnabled(_dsp, 0);
+    JamesDSPSetPostGain(_dsp, 0.0);
+    JamesDSPSetSmoothVolumeGain(_dsp, 0.0);
+
+    self->unifiedPreampLinear.store(1.0f, std::memory_order_relaxed);
+    self->currentPreampLinear = 1.0f;
+    self->smoothVolumeLinear.store(1.0f, std::memory_order_relaxed);
+    self->currentSmoothVolumeLinear = 1.0f;
+    self->ditherState = 0x12345678u;
+    self->pcm16Scratch.reserve(16384);
     self->dsp = _dsp;
 
     LOGD("JamesDspWrapper::ctor: memory allocated at %lx", (long)self);
@@ -301,17 +316,78 @@ static void extrasProcess(const JamesDspWrapper* wrapper, float* data, size_t fr
         viper_agc_process_interleaved(wrapper->viperAgc, data, frames);
 }
 
+static void applyRampedGainInterleaved(float* data, size_t frames, float targetGain, float& currentGain)
+{
+    if (frames == 0)
+        return;
+
+    if (std::fabs(targetGain - currentGain) <= 1e-6f)
+    {
+        currentGain = targetGain;
+        if (std::fabs(targetGain - 1.0f) <= 1e-6f)
+            return;
+        const size_t total = frames * 2;
+        for (size_t i = 0; i < total; ++i)
+            data[i] *= targetGain;
+        return;
+    }
+
+    const size_t rampFrames = std::min<size_t>(frames, 64);
+    const float startGain = currentGain;
+    const float invRamp = 1.0f / static_cast<float>(rampFrames);
+    for (size_t f = 0; f < rampFrames; ++f)
+    {
+        const float t = static_cast<float>(f + 1) * invRamp;
+        const float g = startGain + (targetGain - startGain) * t;
+        const size_t idx = f * 2;
+        data[idx] *= g;
+        data[idx + 1] *= g;
+    }
+    currentGain = targetGain;
+
+    if (rampFrames < frames && std::fabs(targetGain - 1.0f) > 1e-6f)
+    {
+        const size_t start = rampFrames * 2;
+        const size_t total = frames * 2;
+        for (size_t i = start; i < total; ++i)
+            data[i] *= targetGain;
+    }
+}
+
+static void processPostChain(JamesDspWrapper* wrapper, float* data, size_t frames)
+{
+    if (wrapper->parametricEq && wrapper->parametricEq->isEnabled())
+        wrapper->parametricEq->processInterleaved(data, frames);
+
+    if (wrapper->dynamicEq && dynamicEq_is_active(wrapper->dynamicEq))
+        dynamicEq_process_interleaved(wrapper->dynamicEq, data, frames);
+
+    if (extrasActive(wrapper))
+        extrasProcess(wrapper, data, frames);
+
+    /* Tape is called while enabled and while draining its fade-out. */
+    if (wrapper->tape && tape_is_active(wrapper->tape))
+        tape_process_interleaved(wrapper->tape, data, frames);
+
+    if (wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled())
+        wrapper->loudnessCorrection->processInterleaved(data, frames);
+
+    if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
+        lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, data, frames);
+}
+
 // Note: Float sanitization & non-finite blowup detection happen once on the Kotlin
-// capture loop right after processFloat() via AudioOutputGuard.sanitizeFloatBlock().
+// capture loop right after processFloat() via AudioOutputGuard.sanitizeFloatBlock(),
+// and inside processInt16() returning nonFiniteCount for PcmShort.
 
 extern "C"
-JNIEXPORT void JNICALL
+JNIEXPORT jint JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JNIEnv *env, jobject obj, jlong self, jshortArray inputObj, jshortArray outputObj, jint offset, jint size)
 {
-    DECLARE_DSP_V
+    DECLARE_DSP(0)
 
     if(inputObj == nullptr || outputObj == nullptr)
-        return;
+        return 0;
     if(offset < 0)
         offset = 0;
     const jsize inputArrayLength = env->GetArrayLength(inputObj);
@@ -319,118 +395,72 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
     const jsize inputLength = size < 0 ? inputArrayLength - offset : size;
     if(offset > inputArrayLength || inputLength < 2 || (inputLength & 1) != 0 ||
        inputLength > inputArrayLength - offset || outputArrayLength < inputLength)
-        return;
+        return 0;
 
-    if (env->IsSameObject(inputObj, outputObj))
+    const size_t frames = static_cast<size_t>(inputLength) / 2;
+    const size_t samples = frames * 2;
+    if (wrapper->pcm16Scratch.size() < samples)
+        wrapper->pcm16Scratch.resize(samples);
+    float* tmp = wrapper->pcm16Scratch.data();
+
+    const bool sameObj = env->IsSameObject(inputObj, outputObj);
+    jshort* input = env->GetShortArrayElements(inputObj, nullptr);
+    if (input == nullptr)
+        return 0;
+    jshort* output = sameObj ? input : env->GetShortArrayElements(outputObj, nullptr);
+    if (!sameObj && output == nullptr)
     {
-        auto input = env->GetShortArrayElements(inputObj, nullptr);
-        if(input == nullptr)
-            return;
-        dsp->processInt16Multiplexd(dsp, input + offset, input + offset, inputLength / 2);
+        env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
+        return 0;
+    }
 
-        // In-place path: the DSP output lives at input[offset..], so the PEQ,
-        // Dynamic EQ and loudness chain must process that same region, not the
-        // buffer start.
-        const bool peqEnabled = wrapper->parametricEq && wrapper->parametricEq->isEnabled();
-        /* The module is called even when disabled: it needs the block to
-         * finish its click-free fade-out. It fast-paths when fully off. */
-        const bool deqActive = wrapper->dynamicEq && dynamicEq_is_active(wrapper->dynamicEq);
-        const bool loudEnabled = wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled();
-        const bool lufsEnabled = wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled;
-        const bool extrasOn = extrasActive(wrapper);
-        /* Tape is called while enabled and while draining its fade-out. */
-        const bool tapeOn = wrapper->tape && tape_is_active(wrapper->tape);
-        if (peqEnabled || deqActive || loudEnabled || lufsEnabled || extrasOn || tapeOn)
+    const jshort* inPtr = input + offset;
+    jshort* outPtr = sameObj ? (input + offset) : output;
+
+    for (size_t i = 0; i < samples; ++i)
+        tmp[i] = static_cast<float>(inPtr[i]) / 32768.0f;
+
+    // Unified single float pipeline: front-end preamp -> core DSP -> post-chain -> smooth volume -> clamp/quantize.
+    applyRampedGainInterleaved(
+        tmp, frames,
+        wrapper->unifiedPreampLinear.load(std::memory_order_acquire),
+        wrapper->currentPreampLinear
+    );
+    dsp->processFloatMultiplexd(dsp, tmp, tmp, frames);
+    processPostChain(wrapper, tmp, frames);
+    applyRampedGainInterleaved(
+        tmp, frames,
+        wrapper->smoothVolumeLinear.load(std::memory_order_acquire),
+        wrapper->currentSmoothVolumeLinear
+    );
+
+    jint nonFiniteCount = 0;
+    for (size_t i = 0; i < samples; ++i)
+    {
+        float s = tmp[i];
+        if (!std::isfinite(s))
         {
-            size_t frames = inputLength / 2;
-            if (wrapper->pcm16Scratch.size() < frames * 2)
-                wrapper->pcm16Scratch.resize(frames * 2);
-            auto& tmp = wrapper->pcm16Scratch;
-            for (size_t i = 0; i < frames * 2; ++i)
-                tmp[i] = (float)(input[offset + i]) / 32768.0f;
-            if (peqEnabled)
-                wrapper->parametricEq->processInterleaved(tmp.data(), frames);
-            if (deqActive)
-                dynamicEq_process_interleaved(wrapper->dynamicEq, tmp.data(), frames);
-            if (extrasOn)
-                extrasProcess(wrapper, tmp.data(), frames);
-            if (tapeOn)
-                tape_process_interleaved(wrapper->tape, tmp.data(), frames);
-            if (loudEnabled)
-                wrapper->loudnessCorrection->processInterleaved(tmp.data(), frames);
-            if (lufsEnabled)
-                lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, tmp.data(), frames);
-            for (size_t i = 0; i < frames * 2; ++i)
-            {
-                float s = tmp[i];
-                if (!std::isfinite(s)) s = 0.0f;
-                float v = s * 32768.0f;
-                if (v > 32767.0f) v = 32767.0f;
-                if (v < -32768.0f) v = -32768.0f;
-                input[offset + i] = (short)v;
-            }
+            nonFiniteCount++;
+            outPtr[i] = 0;
+            continue;
         }
+        float clamped = std::clamp(s, -1.0f, 1.0f);
+        long rounded = std::lrintf(clamped * 32768.0f);
+        if (rounded > 32767L) rounded = 32767L;
+        if (rounded < -32768L) rounded = -32768L;
+        outPtr[i] = static_cast<jshort>(rounded);
+    }
 
+    if (sameObj)
+    {
         env->ReleaseShortArrayElements(inputObj, input, 0);
-        return;
     }
-
-    auto input = env->GetShortArrayElements(inputObj, nullptr);
-    auto output = env->GetShortArrayElements(outputObj, nullptr);
-    if(input == nullptr || output == nullptr)
+    else
     {
-        if(input != nullptr) env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
-        if(output != nullptr) env->ReleaseShortArrayElements(outputObj, output, JNI_ABORT);
-        return;
+        env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
+        env->ReleaseShortArrayElements(outputObj, output, 0);
     }
-    // DSP пишет в output[0..], поэтому PEQ и loudness тоже должны
-    // читать/писать с начала буфера. Раньше использовался offsetIdx * 2,
-    // что при offset > 0 приводило к обработке мусора и пропуску начала.
-    dsp->processInt16Multiplexd(dsp, input + offset, output, inputLength / 2);
-
-    // Apply the time-domain chain (PEQ, Dynamic EQ, loudness) on the int16
-    // path via a float conversion.
-    const bool peqEnabled = wrapper->parametricEq && wrapper->parametricEq->isEnabled();
-    /* Called while disabled too, so the fade-out can finish. */
-    const bool deqActive = wrapper->dynamicEq && dynamicEq_is_active(wrapper->dynamicEq);
-    const bool loudEnabled = wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled();
-    const bool lufsEnabled = wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled;
-    const bool extrasOn = extrasActive(wrapper);
-    /* Tape is called while enabled and while draining its fade-out. */
-    const bool tapeOn = wrapper->tape && tape_is_active(wrapper->tape);
-    if (peqEnabled || deqActive || loudEnabled || lufsEnabled || extrasOn || tapeOn)
-    {
-        size_t frames = inputLength / 2;
-        if (wrapper->pcm16Scratch.size() < frames * 2)
-            wrapper->pcm16Scratch.resize(frames * 2);
-        auto& tmp = wrapper->pcm16Scratch;
-        for (size_t i = 0; i < frames * 2; ++i)
-            tmp[i] = (float)(output[i]) / 32768.0f;
-        if (peqEnabled)
-            wrapper->parametricEq->processInterleaved(tmp.data(), frames);
-        if (deqActive)
-            dynamicEq_process_interleaved(wrapper->dynamicEq, tmp.data(), frames);
-        if (extrasOn)
-            extrasProcess(wrapper, tmp.data(), frames);
-        if (tapeOn)
-            tape_process_interleaved(wrapper->tape, tmp.data(), frames);
-        if (loudEnabled)
-            wrapper->loudnessCorrection->processInterleaved(tmp.data(), frames);
-        if (lufsEnabled)
-            lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, tmp.data(), frames);
-        for (size_t i = 0; i < frames * 2; ++i)
-        {
-            float s = tmp[i];
-            if (!std::isfinite(s)) s = 0.0f;
-            float v = s * 32768.0f;
-            if (v > 32767.0f) v = 32767.0f;
-            if (v < -32768.0f) v = -32768.0f;
-            output[i] = (short)v;
-        }
-    }
-
-    env->ReleaseShortArrayElements(inputObj, input, JNI_ABORT);
-    env->ReleaseShortArrayElements(outputObj, output, 0);
+    return nonFiniteCount;
 }
 
 extern "C"
@@ -545,33 +575,27 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
        inputLength > inputArrayLength - offset || outputArrayLength < inputLength)
         return;
 
+    const size_t frames = static_cast<size_t>(inputLength) / 2;
+
     if (env->IsSameObject(inputObj, outputObj))
     {
         auto input = env->GetFloatArrayElements(inputObj, nullptr);
         if(input == nullptr)
             return;
-        dsp->processFloatMultiplexd(dsp, input + offset, input + offset, inputLength / 2);
 
-        // In-place path: the DSP output lives at input[offset..], so the PEQ,
-        // Dynamic EQ and loudness chain must process that same region.
-        if (wrapper->parametricEq && wrapper->parametricEq->isEnabled())
-            wrapper->parametricEq->processInterleaved(input + offset, inputLength / 2);
-
-        if (wrapper->dynamicEq)
-            dynamicEq_process_interleaved(wrapper->dynamicEq, input + offset, inputLength / 2);
-
-        if (extrasActive(wrapper))
-            extrasProcess(wrapper, input + offset, inputLength / 2);
-
-        /* Tape is called while enabled and while draining its fade-out. */
-        if (wrapper->tape && tape_is_active(wrapper->tape))
-            tape_process_interleaved(wrapper->tape, input + offset, inputLength / 2);
-
-        if (wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled())
-            wrapper->loudnessCorrection->processInterleaved(input + offset, inputLength / 2);
-
-        if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
-            lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, input + offset, inputLength / 2);
+        float* buf = input + offset;
+        applyRampedGainInterleaved(
+            buf, frames,
+            wrapper->unifiedPreampLinear.load(std::memory_order_acquire),
+            wrapper->currentPreampLinear
+        );
+        dsp->processFloatMultiplexd(dsp, buf, buf, frames);
+        processPostChain(wrapper, buf, frames);
+        applyRampedGainInterleaved(
+            buf, frames,
+            wrapper->smoothVolumeLinear.load(std::memory_order_acquire),
+            wrapper->currentSmoothVolumeLinear
+        );
 
         env->ReleaseFloatArrayElements(inputObj, input, 0);
         return;
@@ -586,71 +610,45 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
         return;
     }
 
-    // DSP пишет в output[0..], поэтому PEQ и loudness тоже должны
-    // читать/писать с начала буфера. Раньше использовался offset * 2,
-    // что при offset > 0 приводило к обработке мусора и пропуску начала.
-    dsp->processFloatMultiplexd(dsp, input + offset, output, inputLength / 2);
-
-    // Apply the time-domain chain after the main DSP chain: PEQ first, then
-    // Dynamic EQ, then loudness (which must see the corrected signal), then
-    // LUFS targeting on the final program.
-    if (wrapper->parametricEq && wrapper->parametricEq->isEnabled())
-    {
-        wrapper->parametricEq->processInterleaved(output, inputLength / 2);
-    }
-
-    if (wrapper->dynamicEq)
-    {
-        dynamicEq_process_interleaved(wrapper->dynamicEq, output, inputLength / 2);
-    }
-
-    if (extrasActive(wrapper))
-    {
-        extrasProcess(wrapper, output, inputLength / 2);
-    }
-
-    /* Tape is called while enabled and while draining its fade-out. */
-    if (wrapper->tape && tape_is_active(wrapper->tape))
-    {
-        tape_process_interleaved(wrapper->tape, output, inputLength / 2);
-    }
-
-    if (wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled())
-    {
-        wrapper->loudnessCorrection->processInterleaved(output, inputLength / 2);
-    }
-
-    if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
-    {
-        lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, output, inputLength / 2);
-    }
+    std::memcpy(output, input + offset, frames * 2 * sizeof(float));
+    applyRampedGainInterleaved(
+        output, frames,
+        wrapper->unifiedPreampLinear.load(std::memory_order_acquire),
+        wrapper->currentPreampLinear
+    );
+    dsp->processFloatMultiplexd(dsp, output, output, frames);
+    processPostChain(wrapper, output, frames);
+    applyRampedGainInterleaved(
+        output, frames,
+        wrapper->smoothVolumeLinear.load(std::memory_order_acquire),
+        wrapper->currentSmoothVolumeLinear
+    );
 
     env->ReleaseFloatArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputObj, output, 0);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLimiter(JNIEnv *env, jobject obj, jlong self, jboolean enable, jfloat threshold, jfloat release)
-{
-    DECLARE_DSP_B
-    JamesDSPSetOutputControlEnabled(dsp, enable ? 1 : 0);
-    JLimiterSetCoefficients(dsp, threshold, release);
-    return true;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setSmoothVolumeGain(JNIEnv *env, jobject obj, jlong self, jdouble gainDb)
 {
-    DECLARE_DSP_B
-    JamesDSPSetSmoothVolumeGain(dsp, gainDb);
+    DECLARE_WRAPPER_B
+    double safeDb = std::isfinite(gainDb) ? std::clamp(gainDb, -120.0, 20.0) : 0.0;
+    float linear = (safeDb <= -119.5) ? 0.0f : powf(10.0f, static_cast<float>(safeDb) / 20.0f);
+    if (!std::isfinite(linear))
+        linear = 1.0f;
+    wrapper->smoothVolumeLinear.store(linear, std::memory_order_release);
     return true;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setPostGain(JNIEnv *env, jobject obj, jlong self, jfloat gain)
 {
-    DECLARE_DSP_B
-    JamesDSPSetPostGain(dsp, gain);
+    DECLARE_WRAPPER_B
+    float safeGain = std::isfinite(gain) ? std::clamp(gain, -30.0f, 15.0f) : 0.0f;
+    float linear = powf(10.0f, safeGain / 20.0f);
+    if (!std::isfinite(linear))
+        linear = 1.0f;
+    wrapper->unifiedPreampLinear.store(linear, std::memory_order_release);
     return true;
 }
 

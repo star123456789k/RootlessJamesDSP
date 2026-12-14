@@ -23,7 +23,7 @@ object JamesDspWrapper {
     external fun loadBenchmark(c0: DoubleArray, c1: DoubleArray)
 
     // Processing (interleaved)
-    external fun processInt16(self: JamesDspHandle, input: ShortArray, output: ShortArray, offset: Int = -1, length: Int = -1)
+    external fun processInt16(self: JamesDspHandle, input: ShortArray, output: ShortArray, offset: Int = -1, length: Int = -1): Int
     external fun processInt8U24(self: JamesDspHandle, input: IntArray): IntArray
     external fun processInt24Packed(self: JamesDspHandle, input: BooleanArray): BooleanArray
     external fun processInt32(self: JamesDspHandle, input: IntArray, output: IntArray, offset: Int = -1, length: Int = -1)
@@ -33,7 +33,6 @@ object JamesDspWrapper {
     external fun setSamplingRate(self: JamesDspHandle, sampleRate: Float, forceRefresh: Boolean)
 
     // Effect config
-    external fun setLimiter(self: JamesDspHandle, enable: Boolean, threshold: Float, release: Float): Boolean
     external fun setPostGain(self: JamesDspHandle, postGain: Float): Boolean
     external fun setSmoothVolumeGain(self: JamesDspHandle, gainDb: Double): Boolean
     external fun setMultiEqualizer(self: JamesDspHandle, enable: Boolean, filterType: Int, interpolationMode: Int, bands: DoubleArray): Boolean

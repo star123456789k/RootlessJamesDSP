@@ -49,7 +49,6 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
 
     /** Maps the inner card id (FragmentContainerView) to its prefs file and enable key. */
     private val effectCardSpecs = listOf(
-        Triple(R.id.card_output_control, Constants.PREF_OUTPUT, R.string.key_output_control_enable),
         Triple(R.id.card_compressor, Constants.PREF_COMPANDER, R.string.key_compander_enable),
         Triple(R.id.card_bass, Constants.PREF_BASS, R.string.key_bass_enable),
         Triple(R.id.card_eq, Constants.PREF_EQ, R.string.key_eq_enable),
@@ -133,10 +132,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
 
         childFragmentManager.beginTransaction()
             .replace(R.id.card_device_profiles, DeviceCardsFragment.newInstance())
-            .replace(
-                R.id.card_output_control, PreferenceGroupFragment.newInstance(Constants.PREF_OUTPUT,
-                    R.xml.dsp_output_control_preferences
-                ))
+            .replace(R.id.card_output_control, PreampCardFragment.newInstance())
             .replace(
                 R.id.card_compressor, PreferenceGroupFragment.newInstance(Constants.PREF_COMPANDER,
                     R.xml.dsp_compander_preferences
@@ -309,6 +305,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             val spec = effectCardSpecs.firstOrNull { child.findViewById<View>(it.first) != null }
             val card = when {
                 spec != null -> EffectCard(spec.first, child, spec.second, getString(spec.third))
+                child.findViewById<View>(R.id.card_output_control) != null ->
+                    EffectCard(R.id.card_output_control, child, null, null)
                 child.findViewById<View>(R.id.card_measurement) != null ->
                     EffectCard(R.id.card_measurement, child, null, null)
                 else -> EffectCard(child.id, child, null, null)
@@ -397,7 +395,9 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
 
     private fun isCardAvailableInMode(card: EffectCard, directMode: Boolean): Boolean {
         if (directMode) {
-            return card.innerId == R.id.card_peq || card.innerId == R.id.card_geq
+            return card.innerId == R.id.card_output_control ||
+                card.innerId == R.id.card_peq ||
+                card.innerId == R.id.card_geq
         }
         if (card.innerId == R.id.card_voice_isolation) {
             return isRootless()

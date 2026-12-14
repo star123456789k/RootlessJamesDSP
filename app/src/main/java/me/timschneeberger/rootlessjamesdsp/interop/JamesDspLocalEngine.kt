@@ -176,25 +176,29 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         }
     }
 
-    fun processInt16(input: ShortArray, output: ShortArray, offset: Int = -1, length: Int = -1)
+    fun processInt16(input: ShortArray, output: ShortArray, offset: Int = -1, length: Int = -1): Int
     {
         if(!enabled || handleClosed) {
             passthroughCopy(input, output, offset, length)
-            return
+            return 0
         }
         // Read-lock удерживается, пока активен JNI-вызов: close() не сможет
         // освободить handle из-под обрабатываемого блока (BUG-03)
+        val nonFiniteCount: Int
         handleLock.readLock().lock()
         try {
             if (handleClosed) {
                 passthroughCopy(input, output, offset, length)
-                return
+                return 0
             }
-            JamesDspWrapper.processInt16(handle, input, output, offset, length)
+            nonFiniteCount = JamesDspWrapper.processInt16(handle, input, output, offset, length)
         } finally {
             handleLock.readLock().unlock()
         }
-        processVoiceIsolation(output, offset, length)
+        if (nonFiniteCount == 0) {
+            processVoiceIsolation(output, offset, length)
+        }
+        return nonFiniteCount
     }
 
     fun processInt32(input: IntArray, output: IntArray, offset: Int = -1, length: Int = -1)
@@ -307,16 +311,12 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     }
 
     // Effect config
-    override fun setOutputControl(enable: Boolean, threshold: Float, release: Float, postGain: Float): Boolean {
-        return withNativeHandleExclusive {
-            val limiterSet = JamesDspWrapper.setLimiter(it, enable, threshold, release)
-            val postGainSet = JamesDspWrapper.setPostGain(it, postGain)
-            limiterSet && postGainSet
-        } ?: false
+    override fun setPreamp(preampDb: Float): Boolean {
+        return withNativeHandle { JamesDspWrapper.setPostGain(it, preampDb) } ?: false
     }
 
     override fun setSmoothVolumeDb(db: Double): Boolean {
-        return withNativeHandleExclusive { JamesDspWrapper.setSmoothVolumeGain(it, db) } ?: false
+        return withNativeHandle { JamesDspWrapper.setSmoothVolumeGain(it, db) } ?: false
     }
 
     override fun setReverb(enable: Boolean, preset: Int): Boolean

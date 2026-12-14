@@ -173,7 +173,8 @@
     <string name="peq_export_success">Exported successfully</string>
     <string name="peq_edit_hint">EqualizerAPO format</string>
     <string name="peq_preamp">Preamp</string>
-    <string name="peq_preamp_range">Value between -30 dB and 0 dB</string>
+    <string name="peq_preamp_range">Value between -30 dB and +15 dB</string>
+    <string name="peq_preamp_warning">Exceeds safe baseline (%1$.1f dB) — tap to reset</string>
     <string name="peq_import_invalid_params">%d imported filters have invalid parameters and may be ignored</string>
     <string name="peq_stability_warning">%d filters have poles near the unit circle and may ring — lower their Q or shift frequency</string>
     <string name="peq_stability_warning_single">This filter has a pole near the unit circle and may ring — lower Q or shift frequency</string>
@@ -461,9 +462,11 @@
     <string name="nosr2r_rate_768000">768 kHz</string>
 
     <string name="output_control_header">Output control</string>
-    <string name="output_limiter_threshold">Limiter threshold</string>
-    <string name="output_limiter_release">Limiter release</string>
-    <string name="output_control_postgain">Post gain</string>
+    <string name="output_control_postgain">Preamp</string>
+    <string name="preamp_card_title">Preamp</string>
+    <string name="preamp_safe_baseline">Safe baseline: %1$.1f dB (peak %2$+.1f dB)</string>
+    <string name="preamp_safe_baseline_flat">Safe baseline: 0.0 dB (no boost)</string>
+    <string name="preamp_clipping_warning">Clipping risk! Exceeds safe baseline (%1$.1f dB) — tap to reset</string>
 
     <string name="stereowide_enable">Soundstage wideness</string>
     <string name="stereowide_level">Wideness</string>

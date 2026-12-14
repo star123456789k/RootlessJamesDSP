@@ -83,6 +83,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.ActiveProfileManager
 import me.timschneeberger.rootlessjamesdsp.utils.AudioOutputGuard
 import me.timschneeberger.rootlessjamesdsp.utils.AudioSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.RoutingObserver
+import me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager
 import me.timschneeberger.rootlessjamesdsp.utils.UsbHardwareSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.CompatExtensions.getParcelableAs
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
@@ -467,7 +468,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         filter.addAction(ACTION_SERVICE_RELOAD_LIVEPROG)
         filter.addAction(ACTION_SERVICE_HARD_REBOOT_CORE)
         filter.addAction(ACTION_SERVICE_SOFT_REBOOT_CORE)
+        filter.addAction(Constants.ACTION_PARAMETRIC_EQ_CHANGED)
         filter.addAction(Constants.ACTION_SQUIG_PEQ_CHANGED)
+        filter.addAction(Constants.ACTION_PREAMP_UPDATED)
         filter.addAction(Constants.ACTION_ACTIVE_PROFILES_CHANGED)
         filter.addAction(Constants.ACTION_CAPTURE_PERMISSION_DENIED)
         filter.addAction(me.timschneeberger.rootlessjamesdsp.service.VolumeKeyAccessibilityService.ACTION_VOLUME_CHANGED)
@@ -794,7 +797,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // только полный resync, который и делает эта строка.
                 ACTION_SAMPLE_RATE_UPDATED -> { engine.clearCache(); engine.syncWithPreferences() }
                 ACTION_PREFERENCES_UPDATED -> engine.syncWithPreferences()
+                Constants.ACTION_PARAMETRIC_EQ_CHANGED -> engine.syncWithPreferences(arrayOf(Constants.PREF_PEQ, Constants.PREF_OUTPUT))
                 Constants.ACTION_SQUIG_PEQ_CHANGED -> engine.syncWithPreferences(arrayOf(Constants.PREF_SQUIG, Constants.PREF_PEQ))
+                Constants.ACTION_PREAMP_UPDATED -> engine.setPreamp(UnifiedPreampManager.getPreampDb(this@RootlessAudioProcessorService))
                 ACTION_SERVICE_RELOAD_LIVEPROG -> engine.syncWithPreferences(arrayOf(Constants.PREF_LIVEPROG))
                 ACTION_SERVICE_HARD_REBOOT_CORE -> restartRecording()
                 ACTION_SERVICE_SOFT_REBOOT_CORE -> requestAudioRecordRecreation()
@@ -1190,10 +1195,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             )
             activeAudioTrack = track
             activeAudioRecord = recorder
-            // Apply current smooth volume if enabled
-            if (smoothVolumeEnabled) {
-                applySmoothVolume()
-            }
+            // Apply current smooth volume (or reset to 0 dB / 1.0f if disabled)
+            applySmoothVolume()
         }
         catch(ex: Exception) {
             Timber.e("Failed to create initial audio record/track")
@@ -1367,9 +1370,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 // Ensure full DSP preference sync at the settled sample rate finishes
                 // before processing sample 0 so filters never run with uninitialized state.
                 engine.awaitPendingSync()
-                if (smoothVolumeEnabled) {
-                    applySmoothVolume()
-                }
+                applySmoothVolume()
 
                 val fadeTotalFrames = (sampleRate * STARTUP_FADE_IN_MS / 1000).coerceAtLeast(1)
                 var fadePositionFrames = 0
@@ -1554,7 +1555,20 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 tracer.onTrackStarted()
                             }
                             // Process only the actually read stereo samples (never stale buffer tails)
-                            engine.processInt16(shortBuffer, shortBuffer, 0, validSamples)
+                            val nonFiniteCount = engine.processInt16(shortBuffer, shortBuffer, 0, validSamples)
+                            if (nonFiniteCount > 0) {
+                                Timber.e("DSP (PCM16) produced $nonFiniteCount non-finite sample(s); muting block and resetting engine")
+                                shortBuffer.fill(0, 0, validSamples)
+                                fadePositionFrames = 0
+                                if (dspBlowupRecoveryCount < MAX_DSP_BLOWUP_RECOVERIES) {
+                                    dspBlowupRecoveryCount++
+                                    engine.resetForPipelineStart(sampleRate.toFloat())
+                                    engine.awaitPendingSync()
+                                    applySmoothVolume()
+                                }
+                            } else if (dspBlowupRecoveryCount > 0 && !isSilentBlockShort(shortBuffer, validSamples)) {
+                                dspBlowupRecoveryCount = 0
+                            }
                             fadePositionFrames = AudioOutputGuard.applyFadeInShort(
                                 shortBuffer,
                                 validSamples,
@@ -1689,7 +1703,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                     dspBlowupRecoveryCount++
                                     engine.resetForPipelineStart(sampleRate.toFloat())
                                     engine.awaitPendingSync()
-                                    if (smoothVolumeEnabled) applySmoothVolume()
+                                    applySmoothVolume()
                                 }
                             } else if (dspBlowupRecoveryCount > 0 && !isSilentBlock(floatBuffer, validSamples)) {
                                 dspBlowupRecoveryCount = 0
@@ -1836,14 +1850,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             AndroidEq.setSmoothVolumeDb(smoothVolumeDb)
             return
         }
+        // Capture modes: apply smooth volume inside the native float chain (before final clamping/quantization)
+        // and keep AudioTrack volume at unity so boosted signals are scaled cleanly pre-clipping.
+        val effectiveDb = if (smoothVolumeEnabled) smoothVolumeDb else 0.0
+        engine.setSmoothVolumeDb(effectiveDb)
         val track = activeAudioTrack ?: return
-        // Convert dB to linear gain: gain = 10^(dB/20)
-        // 0 dB = 1.0 (full volume), -60 dB ≈ 0.001 (near silence)
-        val linearGain = Math.pow(10.0, smoothVolumeDb / 20.0).toFloat()
         try {
-            track.setVolume(linearGain)
+            track.setVolume(1.0f)
         } catch (e: Exception) {
-            Timber.w(e, "Failed to set track volume for smooth volume")
+            Timber.w(e, "Failed to keep track volume at unity for float smooth volume")
         }
     }
 
