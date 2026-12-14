@@ -11,10 +11,12 @@ class PreferenceCache(val context: Context) {
     val cache: HashMap<String, Any> = hashMapOf()
     var selectedNamespace: String? = null
 
+    @Synchronized
     fun select(namespace: String) {
         selectedNamespace = namespace
     }
 
+    @Synchronized
     fun clear() {
         try {
             cache.clear()
@@ -22,6 +24,7 @@ class PreferenceCache(val context: Context) {
         catch (_: Exception) {}
     }
 
+    @Synchronized
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> get(@StringRes nameRes: Int, default: T, type: KClass<T>): T {
         if(selectedNamespace == null)
@@ -44,10 +47,12 @@ class PreferenceCache(val context: Context) {
     inline fun <reified T : Any> get(@StringRes nameRes: Int, default: T) =
         get(nameRes, default, T::class)
 
+    @Synchronized
     fun markChangesAsCommitted() {
         changedNamespaces.clear()
     }
 
+    @Synchronized
     fun markNamespacesCommitted(succeeded: Collection<String>) {
         if (succeeded.isEmpty()) return
         changedNamespaces.removeAll(succeeded.toSet())

@@ -71,26 +71,32 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
      * Clears any poisoned IIR/convolver delay lines without recreating the Android Service.
      */
     fun resetForPipelineStart(newSampleRate: Float) {
-        if (newSampleRate <= 0f) return
+        if (newSampleRate <= 0f || handleClosed) return
+        val freshHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+        if (freshHandle != 0L) {
+            JamesDspWrapper.setSamplingRate(freshHandle, newSampleRate, false)
+        }
+        var handleToFree = 0L
         val writeLock = handleLock.writeLock()
         writeLock.lock()
         try {
-            if (handleClosed) return
-            val oldHandle = handle
-            val freshHandle = JamesDspWrapper.alloc(callbacks ?: DummyCallbacks())
+            if (handleClosed) {
+                handleToFree = freshHandle
+                return
+            }
             if (freshHandle != 0L) {
-                JamesDspWrapper.setSamplingRate(freshHandle, newSampleRate, false)
+                handleToFree = handle
                 handle = freshHandle
-                if (oldHandle != 0L) {
-                    JamesDspWrapper.free(oldHandle)
-                }
                 Timber.i("Reset native DSP handle for ${newSampleRate.toInt()}Hz pipeline start")
             } else {
                 Timber.e("Failed to allocate fresh DSP handle; falling back to setSamplingRate")
-                JamesDspWrapper.setSamplingRate(oldHandle, newSampleRate, false)
+                JamesDspWrapper.setSamplingRate(handle, newSampleRate, false)
             }
         } finally {
             writeLock.unlock()
+            if (handleToFree != 0L) {
+                JamesDspWrapper.free(handleToFree)
+            }
         }
         super.sampleRate = newSampleRate
         clearCache()

@@ -118,14 +118,14 @@ class AudioServiceDumpProvider : ISessionDumpProvider {
     companion object {
         const val TARGET_SERVICE = "audio"
 
-        // API 31+ (includes sessionId; \s+ also matches Samsung line-wrapped dumps)
+        // API 31+ (matches started/paused/idle states and arbitrary OEM fields on the same line)
         private val PLAYBACK_CONF_REGEX_31 =
-            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)\s+state:started\s+attr:AudioAttributes:\s+usage=(\w+)\s+content=(\w+)[^\n]*sessionId:(\d+)""".toRegex()
+            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)[^\n]*usage=(\w+)[^\n]*content=(\w+)[^\n]*sessionId:(\d+)""".toRegex()
         // API 30 (no sessionId; falls back to AudioFlinger PID->SID lookup)
         private val PLAYBACK_CONF_REGEX_30 =
-            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)\s+state:started\s+attr:AudioAttributes:\s+usage=(\w+)\s+content=(\w+)""".toRegex()
-        // API 29 fallback
+            """AudioPlaybackConfiguration[^\n]*u/pid:(\d+)/(\d+)[^\n]*usage=(\w+)[^\n]*content=(\w+)""".toRegex()
+        // API 29 fallback (no sessionId)
         private val PLAYBACK_CONF_REGEX_29 =
-            """u/pid:(\d+)/(\d+)[^\n]*state:started[^\n]*usage=(\w+)\s+content=(\w+)""".toRegex()
+            """ID:\d+[^\n]*u/pid:(\d+)/(\d+)[^\n]*usage=(\w+)[^\n]*content=(\w+)""".toRegex()
     }
 }

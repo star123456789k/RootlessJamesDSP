@@ -301,19 +301,8 @@ static void extrasProcess(const JamesDspWrapper* wrapper, float* data, size_t fr
         viper_agc_process_interleaved(wrapper->viperAgc, data, frames);
 }
 
-static void sanitizeFloatSamples(float* data, size_t sampleCount)
-{
-    for (size_t i = 0; i < sampleCount; ++i)
-    {
-        float v = data[i];
-        if (!std::isfinite(v))
-            data[i] = 0.0f;
-        else if (v > 1.0f)
-            data[i] = 1.0f;
-        else if (v < -1.0f)
-            data[i] = -1.0f;
-    }
-}
+// Note: Float sanitization & non-finite blowup detection happen once on the Kotlin
+// capture loop right after processFloat() via AudioOutputGuard.sanitizeFloatBlock().
 
 extern "C"
 JNIEXPORT void JNICALL
@@ -584,8 +573,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
         if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
             lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, input + offset, inputLength / 2);
 
-        sanitizeFloatSamples(input + offset, (size_t)inputLength);
-
         env->ReleaseFloatArrayElements(inputObj, input, 0);
         return;
     }
@@ -637,8 +624,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
     {
         lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, output, inputLength / 2);
     }
-
-    sanitizeFloatSamples(output, (size_t)inputLength);
 
     env->ReleaseFloatArrayElements(inputObj, input, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputObj, output, 0);

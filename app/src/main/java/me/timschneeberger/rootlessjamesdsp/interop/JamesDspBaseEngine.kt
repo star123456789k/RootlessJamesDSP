@@ -27,6 +27,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileReader
+import java.util.concurrent.atomic.AtomicBoolean
 
 abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspWrapper.JamesDspCallbacks? = null) : AutoCloseable {
     abstract var enabled: Boolean
@@ -38,6 +39,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val pendingCacheReset = AtomicBoolean(false)
     @Volatile
     private var lastSyncJob: Job? = null
     protected val cache = PreferenceCache(context)
@@ -74,7 +76,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     }
 
     fun clearCache() {
-        cache.clear()
+        pendingCacheReset.set(true)
     }
 
     private fun reportSampleRate(value: Float) {
@@ -87,6 +89,11 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
 
         syncMutex.withLock {
+            if (pendingCacheReset.getAndSet(false)) {
+                cache.clear()
+                cache.markChangesAsCommitted()
+            }
+
             cache.select(Constants.PREF_OUTPUT)
             val outputControlEnabled = cache.get(R.string.key_output_control_enable, true)
             val outputPostGain = cache.get(R.string.key_output_postgain, 0f)

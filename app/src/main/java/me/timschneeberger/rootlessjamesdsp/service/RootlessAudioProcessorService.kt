@@ -1328,6 +1328,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 var silenceGateSecs = 0.0
                 var bufferGated = false
                 var idleSuspended = false
+                var externalRecordingPaused = false
                 fun updateSilenceGate(silentBuffer: Boolean, bufferSecs: Double): Boolean {
                     silenceGateSecs = if (silentBuffer) silenceGateSecs + bufferSecs else 0.0
                     return silenceGateSecs >= 20.0
@@ -1452,6 +1453,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                                     track.stop()
                                 }
+                                if (!externalRecordingPaused) {
+                                    externalRecordingPaused = true
+                                    releaseCaptureWakeLock()
+                                    Timber.i("External recording active: paused output and released WakeLock")
+                                }
                                 fadePositionFrames = 0
                                 try { Thread.sleep(200) } catch (_: InterruptedException) { break }
                                 continue
@@ -1470,6 +1476,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             continue
                         }
                         consecutiveReadErrors = 0
+                        if (externalRecordingPaused) {
+                            externalRecordingPaused = false
+                            if (!bufferGated && !idleSuspended) {
+                                acquireCaptureWakeLockForGeneration(runGeneration)
+                                Timber.i("External recording ended: WakeLock re-acquired")
+                            }
+                        }
                         val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
                         if (validSamples > 0) {
                             tracer.onRead(recorder, shortBuffer, validSamples)
@@ -1565,6 +1578,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                                 if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                                     track.stop()
                                 }
+                                if (!externalRecordingPaused) {
+                                    externalRecordingPaused = true
+                                    releaseCaptureWakeLock()
+                                    Timber.i("External recording active: paused output and released WakeLock")
+                                }
                                 fadePositionFrames = 0
                                 try { Thread.sleep(200) } catch (_: InterruptedException) { break }
                                 continue
@@ -1583,6 +1601,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             continue
                         }
                         consecutiveReadErrors = 0
+                        if (externalRecordingPaused) {
+                            externalRecordingPaused = false
+                            if (!bufferGated && !idleSuspended) {
+                                acquireCaptureWakeLockForGeneration(runGeneration)
+                                Timber.i("External recording ended: WakeLock re-acquired")
+                            }
+                        }
                         val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
                         if (validSamples > 0) {
                             tracer.onRead(recorder, floatBuffer, validSamples)
