@@ -56,7 +56,8 @@ class LoopbackCaptureUserService(private val context: Context) : ILoopbackCaptur
         // UserService (root: checkComponentPermission даёт root всё; shell:
         // platform.xml выдаёт MODIFY_AUDIO_ROUTING) — ровно как у sk2andy
         val thread = Thread {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+                .onFailure { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             try {
                 context.installShellAttribution()
 
@@ -122,21 +123,16 @@ class LoopbackCaptureUserService(private val context: Context) : ILoopbackCaptur
     override fun isRunning(): Boolean = running.get()
 
     private fun pump(record: AudioRecord, callback: ILoopbackCaptureCallback) {
-        val pcm = ShortArray(PCM_BLOCK_FRAMES * CHANNELS)
+        val bytes = ByteArray(PCM_BLOCK_FRAMES * CHANNELS * 2)
         try {
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 var offset = 0
-                while (offset < pcm.size && running.get()) {
-                    val read = record.read(pcm, offset, pcm.size - offset, AudioRecord.READ_BLOCKING)
+                while (offset < bytes.size && running.get()) {
+                    val read = record.read(bytes, offset, bytes.size - offset, AudioRecord.READ_BLOCKING)
                     if (read <= 0) throw IllegalStateException("Loopback sink read failed: $read")
                     offset += read
                 }
                 if (!running.get()) break
-                val bytes = ByteArray(pcm.size * 2)
-                for (i in pcm.indices) {
-                    bytes[2 * i] = (pcm[i].toInt() and 0xFF).toByte()
-                    bytes[2 * i + 1] = (pcm[i].toInt() shr 8 and 0xFF).toByte()
-                }
                 callback.onPcm(bytes)
             }
         } catch (error: Throwable) {

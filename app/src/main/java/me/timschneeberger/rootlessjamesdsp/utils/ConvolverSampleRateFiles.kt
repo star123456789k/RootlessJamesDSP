@@ -41,8 +41,32 @@ object ConvolverSampleRateFiles {
         ).toString()
     }
 
+    data class Resolution(
+        val file: String,
+        val isNativeRate: Boolean,
+        val matchedRate: Int?,
+    )
+
+    fun resolveDetailed(value: String, sampleRate: Int, fallbackFile: String): Resolution {
+        val map = decode(value)
+        map[sampleRate]?.let {
+            return Resolution(file = it, isNativeRate = true, matchedRate = sampleRate)
+        }
+        if (sampleRate > 0) {
+            val nearestHigher = map.keys.filter { it > sampleRate }.minOrNull()
+            if (nearestHigher != null) {
+                return Resolution(
+                    file = map.getValue(nearestHigher),
+                    isNativeRate = false,
+                    matchedRate = nearestHigher,
+                )
+            }
+        }
+        return Resolution(file = fallbackFile, isNativeRate = false, matchedRate = null)
+    }
+
     fun resolve(value: String, sampleRate: Int, fallbackFile: String): String {
-        return decode(value)[sampleRate] ?: fallbackFile
+        return resolveDetailed(value, sampleRate, fallbackFile).file
     }
 
     fun formatKilohertz(sampleRate: Int): String {
@@ -58,5 +82,5 @@ object ConvolverSampleRateFiles {
         sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE
 
     private const val MIN_SAMPLE_RATE = 1
-    private const val MAX_SAMPLE_RATE = 192_000
+    private const val MAX_SAMPLE_RATE = 384_000
 }

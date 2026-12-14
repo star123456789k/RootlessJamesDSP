@@ -832,17 +832,23 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             }
 
             val fallbackFile = filePreference.value.orEmpty()
-            val mappedFile = ConvolverSampleRateFiles.resolve(
-                sharedPreferences.getString(assignmentKey, "").orEmpty(),
+            val encodedAssignments = sharedPreferences.getString(assignmentKey, "").orEmpty()
+            val resolution = ConvolverSampleRateFiles.resolveDetailed(
+                encodedAssignments,
                 rate,
                 fallbackFile,
             )
-            val selectedFile = mappedFile.takeIf {
-                File(FileLibraryPreference.createFullPathCompat(requireContext(), it)).isFile
-            } ?: fallbackFile
-            return selectedFile.takeIf(String::isNotBlank)
+            val mappedExists = File(FileLibraryPreference.createFullPathCompat(requireContext(), resolution.file)).isFile
+            val selectedFile = resolution.file.takeIf { mappedExists } ?: fallbackFile
+            val name = selectedFile.takeIf(String::isNotBlank)
                 ?.let { File(it).nameWithoutExtension }
-                ?: getString(R.string.convolver_sample_rate_no_file)
+                ?: return getString(R.string.convolver_sample_rate_no_file)
+            return when {
+                mappedExists && resolution.isNativeRate -> "$name (native)"
+                mappedExists && resolution.matchedRate != null ->
+                    "$name (${ConvolverSampleRateFiles.formatKilohertz(resolution.matchedRate)} kHz → resampled)"
+                else -> name
+            }
         }
 
         fun updateSummary() {

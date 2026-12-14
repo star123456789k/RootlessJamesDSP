@@ -125,12 +125,18 @@ class LoopbackCaptureClient(private val context: Context) {
     }
 
     private fun offerPcm(expectedGeneration: Long, pcm: ByteArray) {
+        if (!isActive(expectedGeneration)) return
+        val block = pcmSource.unpackFromBytes(pcm) ?: return
+        var accepted = false
         synchronized(lock) {
-            // Serialize with stop/start: an old binder callback can never enqueue
-            // data after the new generation has cleared its source.
             if (startRequested && generation == expectedGeneration) {
-                pcmSource.offer(pcm)
+                accepted = true
             }
+        }
+        if (accepted) {
+            pcmSource.offer(block)
+        } else {
+            pcmSource.recycleBlock(block)
         }
     }
 
@@ -221,17 +227,28 @@ class LoopbackPcmSource {
     val droppedBlockCount: Long
         get() = synchronized(lock) { droppedBlocks }
 
-    /** Binder path: reuse consumed blocks instead of allocating a ShortArray every 20 ms. */
-    fun offer(pcm: ByteArray) {
+    fun unpackFromBytes(pcm: ByteArray): ShortArray? {
         require(pcm.size % 2 == 0) { "PCM16 block must contain a whole number of samples" }
         val block = synchronized(lock) {
-            if (closed) return
+            if (closed) return null
             pool.removeFirstOrNull()?.takeIf { it.size == pcm.size / 2 } ?: ShortArray(pcm.size / 2)
         }
         for (i in block.indices) {
             block[i] = ((pcm[2 * i].toInt() and 0xFF) or
                 (pcm[2 * i + 1].toInt() shl 8)).toShort()
         }
+        return block
+    }
+
+    fun recycleBlock(block: ShortArray) {
+        synchronized(lock) {
+            recycle(block)
+        }
+    }
+
+    /** Binder path: reuse consumed blocks instead of allocating a ShortArray every 20 ms. */
+    fun offer(pcm: ByteArray) {
+        val block = unpackFromBytes(pcm) ?: return
         offer(block)
     }
 

@@ -1356,7 +1356,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     return silenceGateSecs >= 20.0
                 }
                 fun isDigitallySilentShort(buf: ShortArray, n: Int): Boolean {
-                    for (i in 0 until n) if (buf[i].toInt() != 0) return false
+                    for (i in 0 until n) {
+                        val v = buf[i].toInt()
+                        if (v > 1 || v < -1) return false
+                    }
                     return true
                 }
                 fun isDigitallySilentFloat(buf: FloatArray, n: Int): Boolean {

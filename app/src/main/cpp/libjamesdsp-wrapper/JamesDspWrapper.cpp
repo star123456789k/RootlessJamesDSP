@@ -434,6 +434,25 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
         wrapper->currentSmoothVolumeLinear
     );
 
+    bool blockSilent = true;
+    for (size_t i = 0; i < samples; ++i)
+    {
+        float s = tmp[i];
+        if (!std::isfinite(s) || std::fabs(s) > 1e-7f)
+        {
+            blockSilent = false;
+            break;
+        }
+    }
+
+    uint32_t ditherSeed = wrapper->ditherState ? wrapper->ditherState : 0x12345678u;
+    auto nextUniformHalf = [&ditherSeed]() -> float {
+        ditherSeed ^= ditherSeed << 13;
+        ditherSeed ^= ditherSeed >> 17;
+        ditherSeed ^= ditherSeed << 5;
+        return static_cast<float>(ditherSeed) * (1.0f / 4294967296.0f) - 0.5f;
+    };
+
     jint nonFiniteCount = 0;
     for (size_t i = 0; i < samples; ++i)
     {
@@ -444,12 +463,20 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processInt16(JN
             outPtr[i] = 0;
             continue;
         }
+        if (blockSilent)
+        {
+            outPtr[i] = 0;
+            continue;
+        }
+        // 1-LSB triangular PDF (TPDF) dither before PCM16 rounding (skipped on digital silence)
+        float dither = nextUniformHalf() + nextUniformHalf();
         float clamped = std::clamp(s, -1.0f, 1.0f);
-        long rounded = std::lrintf(clamped * 32768.0f);
+        long rounded = std::lrintf(clamped * 32768.0f + dither);
         if (rounded > 32767L) rounded = 32767L;
         if (rounded < -32768L) rounded = -32768L;
         outPtr[i] = static_cast<jshort>(rounded);
     }
+    wrapper->ditherState = ditherSeed;
 
     if (sameObj)
     {
