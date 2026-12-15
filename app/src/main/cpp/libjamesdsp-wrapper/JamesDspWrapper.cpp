@@ -734,6 +734,64 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloat(JN
     env->ReleaseFloatArrayElements(outputObj, output, 0);
 }
 
+extern "C"
+JNIEXPORT jint JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloatDirect(
+    JNIEnv *env, jobject obj, jlong self, jobject directBuffer, jint byteOffset, jint frameCount)
+{
+    DECLARE_DSP(0)
+    if (directBuffer == nullptr || byteOffset < 0 || frameCount <= 0)
+        return 0;
+
+    auto* base = static_cast<uint8_t*>(env->GetDirectBufferAddress(directBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(directBuffer);
+    const size_t frames = static_cast<size_t>(frameCount);
+    const size_t samples = frames * 2;
+    const size_t bytesNeeded = samples * sizeof(float);
+    if (base == nullptr || capacity <= 0 ||
+        static_cast<size_t>(byteOffset) > static_cast<size_t>(capacity) ||
+        bytesNeeded > static_cast<size_t>(capacity) - static_cast<size_t>(byteOffset) ||
+        (static_cast<size_t>(byteOffset) % alignof(float)) != 0)
+    {
+        return 0;
+    }
+
+    float* buf = reinterpret_cast<float*>(base + byteOffset);
+
+    applyRampedGainInterleaved(
+        buf, frames,
+        wrapper->unifiedPreampLinear.load(std::memory_order_acquire),
+        wrapper->currentPreampLinear
+    );
+    dsp->processFloatMultiplexd(dsp, buf, buf, frames);
+    processPostChain(wrapper, buf, frames);
+    applyRampedGainInterleaved(
+        buf, frames,
+        wrapper->smoothVolumeLinear.load(std::memory_order_acquire),
+        wrapper->currentSmoothVolumeLinear
+    );
+
+    jint nonFiniteCount = 0;
+    for (size_t i = 0; i < samples; ++i)
+    {
+        float s = buf[i];
+        if (!std::isfinite(s))
+        {
+            buf[i] = 0.0f;
+            nonFiniteCount++;
+        }
+        else if (s > 1.0f)
+        {
+            buf[i] = 1.0f;
+        }
+        else if (s < -1.0f)
+        {
+            buf[i] = -1.0f;
+        }
+    }
+    return nonFiniteCount;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setSmoothVolumeGain(JNIEnv *env, jobject obj, jlong self, jdouble gainDb)
 {

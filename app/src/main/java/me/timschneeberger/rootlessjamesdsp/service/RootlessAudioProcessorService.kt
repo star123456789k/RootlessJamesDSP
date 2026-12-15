@@ -52,6 +52,7 @@ import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.androideq.AndroidEq
+import me.timschneeberger.rootlessjamesdsp.audio.DirectAudioRingBuffer
 import me.timschneeberger.rootlessjamesdsp.audio.ProcessingMode
 import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackCaptureClient
 import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackPcmSource
@@ -100,6 +101,11 @@ import timber.log.Timber
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 
 @RequiresApi(Build.VERSION_CODES.Q)
@@ -324,6 +330,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var recreateRecorderRequested = false
     @Volatile
     private var recorderThread: Thread? = null
+    @Volatile
+    private var captureInputThread: Thread? = null
+    @Volatile
+    private var activeRingBuffer: DirectAudioRingBuffer? = null
     private var isServiceStarted = false
     @Volatile
     private var isPausedForProfile = false
@@ -361,7 +371,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private var preferredUsbMixerAudioAttributes: AudioAttributes? = null
     private lateinit var engine: JamesDspLocalEngine
     private val isRunning: Boolean
-        get() = recorderThread != null
+        get() = recorderThread != null || captureInputThread != null
 
     // Privileged loopback capture (Shizuku): альтернативный источник PCM.
     // Оригинал не рендерится на устройство (AudioPolicy LOOP_BACK) — mute-
@@ -1025,7 +1035,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     @SuppressLint("BinaryOperationInTimber")
     private fun startRecording() {
         synchronized(captureLock) {
-            if (recorderThread?.isAlive == true) {
+            if (recorderThread?.isAlive == true || captureInputThread?.isAlive == true) {
                 // BUG-02: два живых capture loop не должны существовать одновременно
                 Timber.e("startRecording: capture thread already running; ignoring start request")
                 return
@@ -1260,6 +1270,22 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // инкрементит generation после нас, и поток гарантированно увидит остановку.
         // Цикл завершается даже если interrupt() не достигнут блокирующим вызовом.
         val runGeneration = captureGeneration.incrementAndGet()
+        if (!loopbackCapture && encoding == AudioEncoding.PcmFloat && recorder != null) {
+            startDecoupledDirectFloatPipeline(
+                initialRecorder = recorder,
+                track = track,
+                outputFormat = outputFormat,
+                encodingFormat = encodingFormat,
+                sampleRate = sampleRate,
+                bufferSizeBytes = bufferSizeBytes,
+                readFrames = readFrames,
+                recordFrameSizeBytes = recordFrameSizeBytes,
+                runGeneration = runGeneration,
+                tracer = tracer,
+                voiceIsolationBuffer = voiceIsolationBuffer,
+            )
+            return
+        }
         val captureThread = Thread {
             var performanceHintSession: PerformanceHintManager.Session? = null
             try {
@@ -1821,19 +1847,534 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
+    /**
+     * 2-thread decoupled zero-copy pipeline for MediaProjection PCM_FLOAT capture:
+     * - [captureInputThread] drains AudioRecord in small 512/1024-frame DirectByteBuffer chunks
+     *   into an off-heap [DirectAudioRingBuffer] without ever waiting on DSP or AudioTrack.write(),
+     *   preventing r_submix FIFO overruns under Bluetooth backpressure or app-switch load.
+     * - [recorderThread] pops steady [readFrames] blocks from the ring buffer, runs zero-copy
+     *   native [JamesDspLocalEngine.processFloatDirect] directly on the off-heap buffer, and
+     *   writes directly to AudioTrack (0 Java-heap float array copies / 0 JNI heap pinning).
+     */
+    private fun startDecoupledDirectFloatPipeline(
+        initialRecorder: AudioRecord,
+        track: AudioTrack,
+        outputFormat: AudioFormat,
+        encodingFormat: Int,
+        sampleRate: Int,
+        bufferSizeBytes: Int,
+        readFrames: Int,
+        recordFrameSizeBytes: Int,
+        runGeneration: Long,
+        tracer: LatencyTracer,
+        voiceIsolationBuffer: PlaybackBufferAdapter,
+    ) {
+        val readSamples = readFrames * 2
+        val workBytes = readFrames * recordFrameSizeBytes
+        val captureChunkFrames = if (sampleRate >= 88_200) 1024 else 512
+        val captureChunkBytes = captureChunkFrames * recordFrameSizeBytes
+
+        // >= 600 ms power-of-two off-heap ring buffer with ~120 ms priming cushion
+        val ringCapacityFrames = nextPowerOfTwo((sampleRate * 3) / 5).coerceAtLeast(16_384)
+        val ringCushionFrames = minOf((sampleRate * 3) / 25, ringCapacityFrames / 4)
+        val ringBuffer = DirectAudioRingBuffer(ringCapacityFrames, recordFrameSizeBytes, ringCushionFrames)
+        activeRingBuffer = ringBuffer
+
+        Timber.i(
+            "Starting 2-thread direct float pipeline: captureChunk=$captureChunkFrames, " +
+                "dspBlock=$readFrames, ringCapacity=$ringCapacityFrames (${ringCapacityFrames * 1000 / sampleRate}ms), " +
+                "ringCushion=$ringCushionFrames (${ringCushionFrames * 1000 / sampleRate}ms)"
+        )
+
+        val captureTid = AtomicInteger(-1)
+        val captureTidReady = CountDownLatch(1)
+        val externalRecordingPausedFlag = AtomicBoolean(false)
+        val trackResetRequested = AtomicBoolean(false)
+
+        val inputThread = Thread({
+            var recorder: AudioRecord? = initialRecorder
+            try {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (ex: Exception) {
+                    Timber.w("CaptureThread: failed to set URGENT_AUDIO priority: ${ex.message}")
+                }
+                captureTid.set(Process.myTid())
+                captureTidReady.countDown()
+
+                val captureDirectBuf = ByteBuffer
+                    .allocateDirect(captureChunkBytes)
+                    .order(ByteOrder.nativeOrder())
+                var consecutiveReadErrors = 0
+
+                while (captureGeneration.get() == runGeneration) {
+                    if (recreateRecorderRequested) {
+                        recreateRecorderRequested = false
+                        Timber.d("CaptureThread: recreating AudioRecord without stopping pipeline...")
+                        runCatching { recorder?.stop() }
+                        runCatching { recorder?.release() }
+                        recorder = null
+                        trackResetRequested.set(true)
+                        ringBuffer.clear()
+
+                        if (mediaProjection == null) {
+                            Timber.e("Media projection handle is null, stopping service")
+                            stopSelf()
+                            break
+                        }
+                        recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
+                        activeAudioRecord = recorder
+                        Timber.d("CaptureThread: AudioRecord recreated")
+                    }
+
+                    if (isProcessorIdle && suspendOnIdle) {
+                        val idleRec = recorder
+                        if (idleRec != null &&
+                            idleRec.state == AudioRecord.STATE_INITIALIZED &&
+                            idleRec.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                        ) {
+                            runCatching { idleRec.stop() }
+                        }
+                        ringBuffer.clear()
+                        try {
+                            Thread.sleep(50)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+
+                    val activeRec = recorder ?: break
+                    if (activeRec.recordingState == AudioRecord.RECORDSTATE_STOPPED) {
+                        activeRec.startRecording()
+                        tracer.onRecorderStarted()
+                    }
+
+                    captureDirectBuf.clear()
+                    val bytesRead = activeRec.read(
+                        captureDirectBuf,
+                        captureChunkBytes,
+                        AudioRecord.READ_BLOCKING,
+                    )
+                    if (bytesRead < 0) {
+                        if (hasExternalAudioRecording()) {
+                            externalRecordingPausedFlag.set(true)
+                            ringBuffer.clear()
+                            try {
+                                Thread.sleep(200)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                            continue
+                        }
+                        consecutiveReadErrors++
+                        Timber.w("AudioRecord.read(direct) failed: $bytesRead (streak=$consecutiveReadErrors)")
+                        if (bytesRead == AudioRecord.ERROR_DEAD_OBJECT || consecutiveReadErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                            schedulePipelineErrorRestart(runGeneration, "AudioRecord read error $bytesRead")
+                            break
+                        }
+                        try {
+                            Thread.sleep(10)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    if (bytesRead == 0) {
+                        try {
+                            Thread.sleep(5)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    consecutiveReadErrors = 0
+                    externalRecordingPausedFlag.set(false)
+                    if (ringBuffer.write(captureDirectBuf, bytesRead) < 0) {
+                        break
+                    }
+                }
+            } catch (e: IOException) {
+                Timber.w(e)
+            } catch (e: Exception) {
+                if (captureGeneration.get() != runGeneration || isServiceDisposing) {
+                    Timber.d("CaptureThread interrupted during planned shutdown: ${e.message}")
+                } else {
+                    Timber.e(e, "Exception in captureInputThread raised")
+                    stopSelf()
+                }
+            } finally {
+                captureTidReady.countDown()
+                ringBuffer.close()
+                if (recorder?.state != AudioRecord.STATE_UNINITIALIZED) {
+                    runCatching { recorder?.stop() }
+                }
+                runCatching { recorder?.release() }
+                if (activeAudioRecord === recorder) activeAudioRecord = null
+                synchronized(captureLock) {
+                    if (captureInputThread === Thread.currentThread()) {
+                        captureInputThread = null
+                    }
+                }
+            }
+        }, "JamesDSP-Capture")
+
+        val dspThread = Thread({
+            var performanceHintSession: PerformanceHintManager.Session? = null
+            try {
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (ex: Exception) {
+                    Timber.w("DspThread: failed to set URGENT_AUDIO priority: ${ex.message}")
+                }
+                runCatching { captureTidReady.await(200L, TimeUnit.MILLISECONDS) }
+                val cTid = captureTid.get()
+                val selfTid = Process.myTid()
+                val adpfTids = if (cTid > 0 && cTid != selfTid) intArrayOf(cTid, selfTid) else intArrayOf(selfTid)
+                val adpfTargetWorkNanos = (readFrames * 500_000_000L / sampleRate)
+                    .coerceIn(5_000_000L, 40_000_000L)
+                performanceHintSession =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        runCatching {
+                            getSystemService(PerformanceHintManager::class.java)
+                                ?.createHintSession(adpfTids, adpfTargetWorkNanos)
+                        }.onFailure {
+                            Timber.w(it, "Failed to create ADPF PerformanceHintSession")
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                if (performanceHintSession != null) {
+                    Timber.i("ADPF PerformanceHintSession active (tids=${adpfTids.joinToString()}, target=${adpfTargetWorkNanos / 1_000_000L}ms)")
+                }
+
+                ServiceNotificationHelper.pushServiceNotification(
+                    applicationContext,
+                    notificationSessions,
+                )
+
+                val workDirectBuf = ByteBuffer
+                    .allocateDirect(workBytes)
+                    .order(ByteOrder.nativeOrder())
+                val workFloatView = workDirectBuf.asFloatBuffer()
+                val voiceIsoScratch = FloatArray(readSamples)
+                val shortOutBuffer = ShortArray(readSamples)
+                val packedOutputBuffer = ByteBuffer
+                    .allocateDirect(readSamples * Int.SIZE_BYTES)
+                    .order(ByteOrder.nativeOrder())
+
+                val prefillFrames = minOf(
+                    (sampleRate * 3) / 20,
+                    (track.bufferSizeInFrames / 2).coerceAtLeast(0),
+                )
+                val prefillShortChunk = ShortArray(PREFILL_CHUNK_FRAMES * 2)
+                val prefillFloatChunk = FloatArray(PREFILL_CHUNK_FRAMES * 2)
+                val prefillPackedChunk = ByteBuffer
+                    .allocateDirect(PREFILL_CHUNK_FRAMES * 2 * Int.SIZE_BYTES)
+                    .order(ByteOrder.nativeOrder())
+
+                var consecutiveSilentBlocks = 0
+                var gapStartAt = 0L
+                var captureGapNotified = false
+                fun notifyCaptureGap(active: Boolean) {
+                    if (captureGapNotified == active) return
+                    captureGapNotified = active
+                    applicationScope.launch {
+                        sessionManager?.onCaptureSilenceChanged(active)
+                    }
+                }
+
+                fun isSilentDirectFloat(buf: FloatBuffer, n: Int): Boolean {
+                    for (i in 0 until n) {
+                        val v = buf.get(i)
+                        if (v > 5e-4f || v < -5e-4f) return false
+                    }
+                    return true
+                }
+                fun isDigitallySilentDirectFloat(buf: FloatBuffer, n: Int): Boolean {
+                    for (i in 0 until n) {
+                        val v = buf.get(i)
+                        if (v > 1e-7f || v < -1e-7f) return false
+                    }
+                    return true
+                }
+
+                var silenceGateSecs = 0.0
+                var bufferGated = false
+                var idleSuspended = false
+                var externalRecordingPaused = false
+                fun updateSilenceGate(silentBuffer: Boolean, bufferSecs: Double): Boolean {
+                    silenceGateSecs = if (silentBuffer) silenceGateSecs + bufferSecs else 0.0
+                    return silenceGateSecs >= 20.0
+                }
+
+                engine.awaitPendingSync()
+                applySmoothVolume()
+
+                val fadeTotalFrames = (sampleRate * STARTUP_FADE_IN_MS / 1000).coerceAtLeast(1)
+                var fadePositionFrames = 0
+                var consecutiveWriteErrors = 0
+
+                while (captureGeneration.get() == runGeneration) {
+                    if (isProcessorIdle && suspendOnIdle) {
+                        if (track.state == AudioTrack.STATE_INITIALIZED &&
+                            track.playState != AudioTrack.PLAYSTATE_STOPPED
+                        ) {
+                            track.stop()
+                        }
+                        if (!idleSuspended) {
+                            idleSuspended = true
+                            releaseCaptureWakeLock()
+                            Timber.i("Idle suspend: playback paused and WakeLock released while no audio sessions are active")
+                        }
+                        try {
+                            Thread.sleep(50)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    if (idleSuspended) {
+                        idleSuspended = false
+                        if (!bufferGated && !externalRecordingPaused) {
+                            acquireCaptureWakeLockForGeneration(runGeneration)
+                            Timber.i("Idle suspend: audio session resumed, WakeLock re-acquired")
+                        }
+                    }
+
+                    if (externalRecordingPausedFlag.get()) {
+                        if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            track.stop()
+                        }
+                        if (!externalRecordingPaused) {
+                            externalRecordingPaused = true
+                            releaseCaptureWakeLock()
+                            Timber.i("External recording active: paused output and released WakeLock")
+                        }
+                        fadePositionFrames = 0
+                        try {
+                            Thread.sleep(100)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    if (externalRecordingPaused) {
+                        externalRecordingPaused = false
+                        if (!bufferGated && !idleSuspended) {
+                            acquireCaptureWakeLockForGeneration(runGeneration)
+                            Timber.i("External recording ended: WakeLock re-acquired")
+                        }
+                    }
+
+                    if (trackResetRequested.getAndSet(false)) {
+                        if (track.state == AudioTrack.STATE_INITIALIZED &&
+                            track.playState != AudioTrack.PLAYSTATE_STOPPED
+                        ) {
+                            runCatching { track.stop() }
+                        }
+                        fadePositionFrames = 0
+                    }
+
+                    val bytesPopped = ringBuffer.readBlocking(workDirectBuf, workBytes, 200L)
+                    if (bytesPopped < 0) break
+                    if (bytesPopped == 0) continue
+
+                    val validSamples = AudioOutputGuard.alignEvenSampleCount(bytesPopped / Float.SIZE_BYTES)
+                    if (validSamples <= 0) continue
+                    val validFrames = validSamples / 2
+                    val validBytes = validSamples * Float.SIZE_BYTES
+
+                    tracer.beginBlock()
+                    if (isSilentDirectFloat(workFloatView, validSamples)) {
+                        if (consecutiveSilentBlocks == 0) {
+                            gapStartAt = SystemClock.elapsedRealtime()
+                        }
+                        consecutiveSilentBlocks++
+                        if (consecutiveSilentBlocks >= 5) {
+                            notifyCaptureGap(true)
+                        }
+                    } else {
+                        if (consecutiveSilentBlocks >= 5) {
+                            Timber.i("[SPL] audio onset after ${SystemClock.elapsedRealtime() - gapStartAt}ms silence")
+                        }
+                        consecutiveSilentBlocks = 0
+                        notifyCaptureGap(false)
+                    }
+
+                    val bufferSecs = validFrames.toDouble() / sampleRate.toDouble()
+                    if (updateSilenceGate(suspendOnIdle && isDigitallySilentDirectFloat(workFloatView, validSamples), bufferSecs)) {
+                        if (!bufferGated) {
+                            bufferGated = true
+                            if (track.playState != AudioTrack.PLAYSTATE_STOPPED) {
+                                track.stop()
+                            }
+                            releaseCaptureWakeLock()
+                            Timber.i("Silence gate: DSP chain, output, and WakeLock stopped after 20 s of digital silence")
+                        }
+                        continue
+                    }
+                    if (bufferGated) {
+                        bufferGated = false
+                        acquireCaptureWakeLockForGeneration(runGeneration)
+                        Timber.i("Silence gate: audio resumed, output and WakeLock restarted instantly")
+                    }
+
+                    if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        fadePositionFrames = 0
+                        prefillTrackSilence(
+                            track,
+                            outputFormat.encoding,
+                            prefillFrames,
+                            prefillShortChunk,
+                            prefillFloatChunk,
+                            prefillPackedChunk,
+                        )
+                        track.play()
+                        tracer.onTrackStarted()
+                    }
+
+                    val workStartNs = if (performanceHintSession != null) System.nanoTime() else 0L
+                    val nonFiniteCount = engine.processFloatDirect(workDirectBuf, 0, validFrames)
+                    if (nonFiniteCount > 0) {
+                        Timber.e("DSP (direct) produced $nonFiniteCount non-finite sample(s); muting block and resetting engine")
+                        for (i in 0 until validSamples) {
+                            workFloatView.put(i, 0f)
+                        }
+                        fadePositionFrames = 0
+                        if (dspBlowupRecoveryCount < MAX_DSP_BLOWUP_RECOVERIES) {
+                            dspBlowupRecoveryCount++
+                            engine.resetForPipelineStart(sampleRate.toFloat(), readFrames)
+                            engine.awaitPendingSync()
+                            applySmoothVolume()
+                        }
+                    } else {
+                        if (dspBlowupRecoveryCount > 0 && !isSilentDirectFloat(workFloatView, validSamples)) {
+                            dspBlowupRecoveryCount = 0
+                        }
+                        if (engine.isVoiceIsolationActive()) {
+                            workFloatView.position(0)
+                            workFloatView.get(voiceIsoScratch, 0, validSamples)
+                            engine.processVoiceIsolationFloat(voiceIsoScratch, 0, validSamples)
+                            workFloatView.position(0)
+                            workFloatView.put(voiceIsoScratch, 0, validSamples)
+                        }
+                    }
+
+                    fadePositionFrames = AudioOutputGuard.applyFadeInFloatBuffer(
+                        workFloatView,
+                        validSamples,
+                        fadePositionFrames,
+                        fadeTotalFrames,
+                    )
+                    tracer.onProcessed()
+                    if (performanceHintSession != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val workDurNs = (System.nanoTime() - workStartNs).coerceAtLeast(1L)
+                        try {
+                            performanceHintSession.reportActualWorkDuration(workDurNs)
+                        } catch (_: Throwable) {
+                        }
+                    }
+
+                    val written = writeDirectFloatOutput(
+                        track,
+                        outputFormat.encoding,
+                        workDirectBuf,
+                        workFloatView,
+                        validSamples,
+                        validBytes,
+                        shortOutBuffer,
+                        packedOutputBuffer,
+                    )
+                    if (written < 0) {
+                        consecutiveWriteErrors++
+                        Timber.w("AudioTrack.write(direct) failed: $written (streak=$consecutiveWriteErrors)")
+                        if (written == AudioTrack.ERROR_DEAD_OBJECT || consecutiveWriteErrors >= MAX_CONSECUTIVE_IO_ERRORS) {
+                            schedulePipelineErrorRestart(runGeneration, "AudioTrack write error $written")
+                            break
+                        }
+                        try {
+                            Thread.sleep(10)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        continue
+                    }
+                    consecutiveWriteErrors = 0
+                    ioErrorRestartCount = 0
+                    if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = true)) {
+                        Timber.d("${engine.voiceIsolationStats()} buffer=${voiceIsolationBuffer.status}")
+                    }
+                }
+                tracer.logLoopStop()
+            } catch (e: IOException) {
+                Timber.w(e)
+            } catch (e: Exception) {
+                if (captureGeneration.get() != runGeneration || isServiceDisposing) {
+                    Timber.d("DspThread interrupted during planned shutdown: ${e.message}")
+                } else {
+                    Timber.e(e, "Exception in decoupled dspThread raised")
+                    stopSelf()
+                }
+            } finally {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { performanceHintSession?.close() }
+                }
+                ringBuffer.close()
+                if (captureGeneration.get() == runGeneration) {
+                    runCatching { activeAudioRecord?.stop() }
+                }
+                if (track.state != AudioTrack.STATE_UNINITIALIZED) {
+                    runCatching { track.stop() }
+                }
+                runCatching { track.release() }
+                if (activeAudioTrack === track) activeAudioTrack = null
+                if (activeRingBuffer === ringBuffer) activeRingBuffer = null
+                if (captureGeneration.get() == runGeneration) {
+                    releaseCaptureWakeLock()
+                }
+                synchronized(captureLock) {
+                    if (recorderThread === Thread.currentThread()) {
+                        recorderThread = null
+                    }
+                }
+            }
+        }, "JamesDSP-Process")
+
+        acquireCaptureWakeLock()
+        synchronized(captureLock) {
+            captureInputThread = inputThread
+            recorderThread = dspThread
+            inputThread.start()
+            dspThread.start()
+        }
+    }
+
+    private fun nextPowerOfTwo(minimum: Int): Int {
+        var candidate = 1
+        while (candidate < minimum && candidate < (1 shl 30)) {
+            candidate = candidate shl 1
+        }
+        return candidate
+    }
+
     // Terminate recording thread. Детерминированная остановка (BUG-02):
     // сначала снимаем блокировки ввода-вывода (recorder/track/PCM source),
     // затем дожидаемся завершения потока. Возвращает false, если поток не
     // завершился за timeout — вызывающий код обязан НЕ сбрасывать флаги и
     // НЕ запускать новый поток, пока старый жив.
     fun stopRecording(): Boolean {
-        val thread: Thread
+        val dspThread: Thread?
+        val inputThread: Thread?
         synchronized(captureLock) {
-            thread = recorderThread ?: run {
+            dspThread = recorderThread
+            inputThread = captureInputThread
+            if (dspThread == null && inputThread == null) {
                 releaseCaptureWakeLock()
                 return true
             }
             recorderThread = null
+            captureInputThread = null
         }
         isProcessorDisposing = true
         captureGeneration.incrementAndGet()
@@ -1842,19 +2383,31 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // read()/write()/Future.get() непрерываемы: interrupt() из них не выводит.
         // Остановка источников разблокирует поток, и он увидит смену generation.
         runCatching { activeAudioRecord?.stop() }
+        activeRingBuffer?.close()
         activeAudioTrack?.let {
             runCatching { if (it.state != AudioTrack.STATE_UNINITIALIZED) it.stop() }
         }
         loopbackClient?.pcmSource?.close()
 
-        thread.interrupt()
-        thread.join(500)
-        if (thread.isAlive) {
-            Timber.e("stopRecording: capture thread did not terminate within 500 ms")
-            // Возвращаем ссылку: повторный stopRecording сможет дождаться потока,
-            // а isRunning/startRecording будут видеть живой поток и не запустят второй
+        inputThread?.interrupt()
+        dspThread?.interrupt()
+
+        val deadline = SystemClock.elapsedRealtime() + 500L
+        fun joinRemaining(t: Thread?) {
+            if (t == null || !t.isAlive) return
+            val left = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+            t.join(left)
+        }
+        joinRemaining(inputThread)
+        joinRemaining(dspThread)
+
+        val dspAlive = dspThread?.isAlive == true
+        val inputAlive = inputThread?.isAlive == true
+        if (dspAlive || inputAlive) {
+            Timber.e("stopRecording: audio thread(s) did not terminate within 500 ms (dspAlive=$dspAlive, inputAlive=$inputAlive)")
             synchronized(captureLock) {
-                if (recorderThread == null) recorderThread = thread
+                if (dspAlive && recorderThread == null) recorderThread = dspThread
+                if (inputAlive && captureInputThread == null) captureInputThread = inputThread
             }
             return false
         }
@@ -2528,6 +3081,42 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
     }
 
+    private fun writeDirectFloatOutput(
+        track: AudioTrack,
+        outputEncoding: Int,
+        directBuffer: ByteBuffer,
+        floatView: FloatBuffer,
+        sampleCount: Int,
+        byteCount: Int,
+        shortBuffer: ShortArray,
+        packedBuffer: ByteBuffer,
+    ): Int {
+        return when (outputEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                directBuffer.position(0)
+                directBuffer.limit(byteCount)
+                val bytesWritten = track.write(directBuffer, byteCount, AudioTrack.WRITE_BLOCKING)
+                if (bytesWritten >= 0) bytesWritten / Float.SIZE_BYTES else bytesWritten
+            }
+            AudioFormat.ENCODING_PCM_16BIT -> {
+                for (index in 0 until sampleCount) {
+                    shortBuffer[index] = floatToPcm16(floatView.get(index))
+                }
+                track.write(shortBuffer, 0, sampleCount, AudioTrack.WRITE_BLOCKING)
+            }
+            AudioFormat.ENCODING_PCM_24BIT_PACKED,
+            AudioFormat.ENCODING_PCM_32BIT -> {
+                packedBuffer.clear()
+                for (index in 0 until sampleCount) {
+                    putPcmSample(packedBuffer, outputEncoding, floatView.get(index))
+                }
+                packedBuffer.flip()
+                writePackedAndCountSamples(track, packedBuffer, outputEncoding)
+            }
+            else -> error("Unsupported USB output encoding $outputEncoding")
+        }
+    }
+
     private fun writeFloatOutput(
         track: AudioTrack,
         outputEncoding: Int,
@@ -2662,9 +3251,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             encoding,
         ).coerceAtLeast(0)
         // Prioritize glitch-free playback over minimum latency: allocate generous output
-        // buffer headroom (>= 240ms floor, capped safely at 500ms unless min*4 is larger),
+        // buffer headroom (>= 320ms floor, capped safely at 500ms unless min*4 is larger),
         // keep frame-size alignment, keep PERFORMANCE_MODE_NONE, and never shrink via setBufferSizeInFrames().
-        val minDurationBytes = (format.sampleRate * 6 / 25) * frameSizeInBytes // >= 240ms
+        val minDurationBytes = (format.sampleRate * 8 / 25) * frameSizeInBytes // >= 320ms
         val maxDurationBytes = maxOf((format.sampleRate / 2) * frameSizeInBytes, minimumBufferSize * 4) // <= 500ms
         val capacityBufferSize = maxOf(
             requestedBufferSize * 3,

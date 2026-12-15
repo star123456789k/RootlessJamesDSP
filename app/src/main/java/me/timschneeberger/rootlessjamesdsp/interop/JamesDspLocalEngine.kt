@@ -13,6 +13,7 @@ import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationProcesso
 import me.timschneeberger.rootlessjamesdsp.voiceisolation.VoiceIsolationSettings
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import timber.log.Timber
+import java.nio.ByteBuffer
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.log10
 
@@ -239,6 +240,26 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             handleLock.readLock().unlock()
         }
         processVoiceIsolation(output, offset, length)
+    }
+
+    fun processFloatDirect(directBuffer: ByteBuffer, byteOffset: Int, frameCount: Int): Int
+    {
+        if (!enabled || handleClosed || frameCount <= 0) {
+            return 0
+        }
+        handleLock.readLock().lock()
+        try {
+            if (handleClosed) {
+                return 0
+            }
+            return JamesDspWrapper.processFloatDirect(handle, directBuffer, byteOffset, frameCount)
+        } finally {
+            handleLock.readLock().unlock()
+        }
+    }
+
+    fun processVoiceIsolationFloat(buffer: FloatArray, offset: Int, length: Int) {
+        processVoiceIsolation(buffer, offset, length)
     }
 
     // Voice Isolation runs in this process (ONNX Runtime), after the native JamesDSP chain

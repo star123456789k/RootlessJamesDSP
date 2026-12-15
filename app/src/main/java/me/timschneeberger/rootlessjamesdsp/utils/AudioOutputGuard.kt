@@ -1,5 +1,7 @@
 package me.timschneeberger.rootlessjamesdsp.utils
 
+import java.nio.FloatBuffer
+
 /**
  * Zero-allocation audio output safety helpers for the real-time capture/DSP loop:
  * - Aligns partial reads to whole stereo frames so stale buffer tails never enter DSP.
@@ -60,6 +62,31 @@ object AudioOutputGuard {
             val idx = frame * 2
             samples[idx] *= gain
             samples[idx + 1] *= gain
+            pos++
+        }
+        return pos
+    }
+
+    /**
+     * Zero-allocation fade-in directly over an off-heap [FloatBuffer] view.
+     */
+    fun applyFadeInFloatBuffer(
+        samples: FloatBuffer,
+        sampleCount: Int,
+        fadePositionFrames: Int,
+        fadeTotalFrames: Int,
+    ): Int {
+        if (fadeTotalFrames <= 0 || fadePositionFrames >= fadeTotalFrames) {
+            return fadeTotalFrames
+        }
+        val frames = alignEvenSampleCount(sampleCount.coerceAtMost(samples.capacity())) / 2
+        var pos = fadePositionFrames.coerceAtLeast(0)
+        for (frame in 0 until frames) {
+            if (pos >= fadeTotalFrames) break
+            val gain = pos.toFloat() / fadeTotalFrames.toFloat()
+            val idx = frame * 2
+            samples.put(idx, samples.get(idx) * gain)
+            samples.put(idx + 1, samples.get(idx + 1) * gain)
             pos++
         }
         return pos
