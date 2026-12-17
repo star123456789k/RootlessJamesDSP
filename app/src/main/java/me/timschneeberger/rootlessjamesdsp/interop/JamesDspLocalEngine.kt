@@ -35,6 +35,17 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     @Volatile
     private var voiceIsolation: VoiceIsolationProcessor? = null
 
+    private data class LoadedConvolverKey(
+        val enable: Boolean,
+        val irCrc: Int,
+        val irChannels: Int,
+        val irFrames: Int,
+        val irSampleRate: Int,
+    )
+
+    @Volatile
+    private var lastLoadedConvolver: LoadedConvolverKey? = null
+
     /** Выполняет [block] с живым handle под read-lock; null после close(). */
     private inline fun <T> withNativeHandle(crossinline block: (JamesDspHandle) -> T): T? {
         if (handleClosed) return null
@@ -103,6 +114,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             }
         }
         super.sampleRate = newSampleRate
+        lastLoadedConvolver = null
         clearCache()
         syncWithPreferences()
     }
@@ -140,6 +152,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             val oldHandle = handle
             handle = 0
             handleClosed = true
+            lastLoadedConvolver = null
             if (oldHandle != 0L) {
                 JamesDspWrapper.free(oldHandle)
                 Timber.d("Handle $oldHandle has been freed")
@@ -426,7 +439,17 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         irCrc: Int,
         irSampleRate: Int,
     ): Boolean {
-        return withNativeHandleExclusive { JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames) } ?: false
+        val key = LoadedConvolverKey(enable, irCrc, irChannels, irFrames, irSampleRate)
+        if (lastLoadedConvolver == key) {
+            return true
+        }
+        val ok = withNativeHandleExclusive {
+            JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames)
+        } ?: false
+        if (ok) {
+            lastLoadedConvolver = key
+        }
+        return ok
     }
 
     override fun setEqPhaseMode(linearPhase: Boolean): Boolean =

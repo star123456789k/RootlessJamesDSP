@@ -196,8 +196,7 @@ android {
 
     buildFeatures {
         viewBinding = true
-        // AIDL: Shizuku UserService (privileged loopback capture)
-        aidl = true
+        aidl = false
         renderScript = false
         shaders = false
     }

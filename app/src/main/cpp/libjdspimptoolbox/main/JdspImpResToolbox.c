@@ -519,9 +519,14 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 	if (strlen(mIRFileName) == 0 || targetSampleRate <= 0)
 		goto cleanup;
 
-	pFrameBuffer = loadAudioFile(mIRFileName, (double)targetSampleRate, &channels, &frameCount, 1);
+	pFrameBuffer = loadAudioFile(mIRFileName, (double)targetSampleRate, &channels, &frameCount, 0);
 	if (!pFrameBuffer || channels == 0 || channels == 3 || channels > 4 || frameCount == 0 || frameCount > MAX_IR_FRAMES)
 		goto cleanup;
+
+	// Never apply minimum-phase conversion to 4-channel True Stereo BRIRs:
+	// minimum-phase destroys binaural ITD and inter-channel spatial phase.
+	if (channels == 4 && convMode == 2)
+		convMode = 0;
 
 	jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
 	if (javaAdvSetSize != 6)
@@ -586,6 +591,8 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 				if (shiftAmt < 0 || shiftAmt >= xLen)
 				{
 					shiftAmt = 0;
+					advSetBuf[i + 2] = 0;
+					javaAdvSetPtr[i + 2] = 0;
 					isAdvSetValid = 0;
 				}
 				if (shiftAmt > 0)

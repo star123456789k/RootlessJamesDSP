@@ -17,6 +17,7 @@ ParametricEqProcessor::ParametricEqProcessor()
     for (int i = 0; i < kNumSlots; ++i)
         slots[i].bands.reserve(64);
     stereoBuf.reserve(16384);
+    stereoBuf.resize(4096);
 }
 
 ParametricEqProcessor::~ParametricEqProcessor() = default;
@@ -128,6 +129,7 @@ void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* b
             BandState state;
             state.filterType = cfg.filterType;
             state.channelMode = cfg.channelMode;
+            state.frequency = freq;
             state.enabled = true;
             state.isPreamp = false;
             state.preampLinear = 1.0;
@@ -146,6 +148,8 @@ void ParametricEqProcessor::configure(double sr, const ParametricEqBandConfig* b
 
 void ParametricEqProcessor::setEnabled(bool en)
 {
+    if (en)
+        fadeActive.store(true, std::memory_order_release);
     enabled.store(en, std::memory_order_release);
 }
 
@@ -170,15 +174,42 @@ void ParametricEqProcessor::releaseAudioSlot(int slotIdx)
 
 void ParametricEqProcessor::copyMatchingStates(const ChainSlot& prevSlot, ChainSlot& currSlot)
 {
-    const size_t shared = std::min(prevSlot.bands.size(), currSlot.bands.size());
-    for (size_t i = 0; i < shared; ++i)
+    constexpr size_t kMaxTracked = 512;
+    const size_t prevCount = std::min(prevSlot.bands.size(), kMaxTracked);
+    std::array<uint8_t, kMaxTracked> used{};
+
+    for (auto& newB : currSlot.bands)
     {
-        const BandState& oldB = prevSlot.bands[i];
-        BandState& newB = currSlot.bands[i];
-        if (oldB.isPreamp || newB.isPreamp)
+        if (newB.isPreamp || newB.frequency <= 0.0)
             continue;
-        if (oldB.filterType == newB.filterType && oldB.channelMode == newB.channelMode)
+
+        size_t bestIdx = prevCount;
+        double bestRatio = 2.0; // Match within +/-1 octave
+        for (size_t j = 0; j < prevCount; ++j)
         {
+            if (used[j])
+                continue;
+            const BandState& oldB = prevSlot.bands[j];
+            if (oldB.isPreamp || oldB.frequency <= 0.0)
+                continue;
+            if (oldB.filterType != newB.filterType || oldB.channelMode != newB.channelMode)
+                continue;
+            double ratio = newB.frequency >= oldB.frequency
+                ? (newB.frequency / oldB.frequency)
+                : (oldB.frequency / newB.frequency);
+            if (ratio <= bestRatio)
+            {
+                bestRatio = ratio;
+                bestIdx = j;
+                if (ratio == 1.0)
+                    break;
+            }
+        }
+
+        if (bestIdx < prevCount)
+        {
+            used[bestIdx] = 1;
+            const BandState& oldB = prevSlot.bands[bestIdx];
             if (oldB.bqL.isStateFinite())
             {
                 double x1, x2, y1, y2;
@@ -323,12 +354,47 @@ void ParametricEqProcessor::processSlotInterleaved(ChainSlot& slot, double* buf,
 
 void ParametricEqProcessor::processInterleaved(float* data, size_t numFrames)
 {
-    if (!enabled.load(std::memory_order_acquire) || numFrames == 0 || data == nullptr)
+    if (numFrames == 0 || data == nullptr)
         return;
 
+    const bool isEnabledNow = enabled.load(std::memory_order_acquire);
+    if (!isEnabledNow)
+    {
+        if (wasEnabledAudio)
+        {
+            const int prevIdx = audioPrevSlot.load(std::memory_order_relaxed);
+            if (prevIdx >= 0)
+            {
+                // prevIdx is still pinned by audioPrevSlot so config thread cannot overwrite it.
+                const size_t xfadeFrames = std::min(numFrames, kCrossfadeFrames);
+                for (size_t i = 0; i < xfadeFrames * 2; ++i)
+                    xfadeBuf[i] = static_cast<double>(data[i]);
+                processSlotInterleaved(slots[prevIdx], xfadeBuf.data(), xfadeFrames);
+
+                const double inv = 1.0 / static_cast<double>(xfadeFrames + 1);
+                for (size_t f = 0; f < xfadeFrames; ++f)
+                {
+                    const double alpha = static_cast<double>(f + 1) * inv;
+                    const double oneMinus = 1.0 - alpha;
+                    const size_t idx = f * 2;
+                    data[idx]     = static_cast<float>(oneMinus * xfadeBuf[idx]     + alpha * static_cast<double>(data[idx]));
+                    data[idx + 1] = static_cast<float>(oneMinus * xfadeBuf[idx + 1] + alpha * static_cast<double>(data[idx + 1]));
+                }
+            }
+            wasEnabledAudio = false;
+            audioPrevSlot.store(-1, std::memory_order_seq_cst);
+        }
+        fadeActive.store(false, std::memory_order_release);
+        return;
+    }
+
     const int slotIdx = acquireAudioSlot();
+    const bool justEnabled = !wasEnabledAudio;
+    wasEnabledAudio = true;
+    fadeActive.store(true, std::memory_order_release);
+
     const int prevIdx = audioPrevSlot.load(std::memory_order_relaxed);
-    const bool switched = (prevIdx >= 0 && prevIdx != slotIdx);
+    const bool switched = (!justEnabled && prevIdx >= 0 && prevIdx != slotIdx);
 
     ChainSlot& curr = slots[slotIdx];
     if (!switched && curr.bands.empty() && curr.preampLinear == 1.0)
@@ -345,7 +411,12 @@ void ParametricEqProcessor::processInterleaved(float* data, size_t numFrames)
         stereoBuf[i] = static_cast<double>(data[i]);
 
     size_t xfadeFrames = 0;
-    if (switched)
+    if (justEnabled)
+    {
+        xfadeFrames = std::min(numFrames, kCrossfadeFrames);
+        std::memcpy(xfadeBuf.data(), stereoBuf.data(), xfadeFrames * 2 * sizeof(double));
+    }
+    else if (switched)
     {
         ChainSlot& prev = slots[prevIdx];
         copyMatchingStates(prev, curr);
@@ -356,7 +427,7 @@ void ParametricEqProcessor::processInterleaved(float* data, size_t numFrames)
 
     processSlotInterleaved(curr, stereoBuf.data(), numFrames);
 
-    if (switched && xfadeFrames > 0)
+    if ((justEnabled || switched) && xfadeFrames > 0)
     {
         const double inv = 1.0 / static_cast<double>(xfadeFrames + 1);
         for (size_t f = 0; f < xfadeFrames; ++f)
@@ -377,12 +448,48 @@ void ParametricEqProcessor::processInterleaved(float* data, size_t numFrames)
 
 void ParametricEqProcessor::processDeinterleaved(float* left, float* right, size_t numFrames)
 {
-    if (!enabled.load(std::memory_order_acquire) || numFrames == 0 || left == nullptr || right == nullptr)
+    if (numFrames == 0 || left == nullptr || right == nullptr)
         return;
 
+    const bool isEnabledNow = enabled.load(std::memory_order_acquire);
+    if (!isEnabledNow)
+    {
+        if (wasEnabledAudio)
+        {
+            const int prevIdx = audioPrevSlot.load(std::memory_order_relaxed);
+            if (prevIdx >= 0)
+            {
+                const size_t xfadeFrames = std::min(numFrames, kCrossfadeFrames);
+                for (size_t i = 0; i < xfadeFrames; ++i)
+                {
+                    xfadeBuf[i * 2]     = static_cast<double>(left[i]);
+                    xfadeBuf[i * 2 + 1] = static_cast<double>(right[i]);
+                }
+                processSlotInterleaved(slots[prevIdx], xfadeBuf.data(), xfadeFrames);
+
+                const double inv = 1.0 / static_cast<double>(xfadeFrames + 1);
+                for (size_t f = 0; f < xfadeFrames; ++f)
+                {
+                    const double alpha = static_cast<double>(f + 1) * inv;
+                    const double oneMinus = 1.0 - alpha;
+                    left[f]  = static_cast<float>(oneMinus * xfadeBuf[f * 2]     + alpha * static_cast<double>(left[f]));
+                    right[f] = static_cast<float>(oneMinus * xfadeBuf[f * 2 + 1] + alpha * static_cast<double>(right[f]));
+                }
+            }
+            wasEnabledAudio = false;
+            audioPrevSlot.store(-1, std::memory_order_seq_cst);
+        }
+        fadeActive.store(false, std::memory_order_release);
+        return;
+    }
+
     const int slotIdx = acquireAudioSlot();
+    const bool justEnabled = !wasEnabledAudio;
+    wasEnabledAudio = true;
+    fadeActive.store(true, std::memory_order_release);
+
     const int prevIdx = audioPrevSlot.load(std::memory_order_relaxed);
-    const bool switched = (prevIdx >= 0 && prevIdx != slotIdx);
+    const bool switched = (!justEnabled && prevIdx >= 0 && prevIdx != slotIdx);
 
     ChainSlot& curr = slots[slotIdx];
     if (!switched && curr.bands.empty() && curr.preampLinear == 1.0)
@@ -402,7 +509,12 @@ void ParametricEqProcessor::processDeinterleaved(float* left, float* right, size
     }
 
     size_t xfadeFrames = 0;
-    if (switched)
+    if (justEnabled)
+    {
+        xfadeFrames = std::min(numFrames, kCrossfadeFrames);
+        std::memcpy(xfadeBuf.data(), stereoBuf.data(), xfadeFrames * 2 * sizeof(double));
+    }
+    else if (switched)
     {
         ChainSlot& prev = slots[prevIdx];
         copyMatchingStates(prev, curr);
@@ -413,7 +525,7 @@ void ParametricEqProcessor::processDeinterleaved(float* left, float* right, size
 
     processSlotInterleaved(curr, stereoBuf.data(), numFrames);
 
-    if (switched && xfadeFrames > 0)
+    if ((justEnabled || switched) && xfadeFrames > 0)
     {
         const double inv = 1.0 / static_cast<double>(xfadeFrames + 1);
         for (size_t f = 0; f < xfadeFrames; ++f)

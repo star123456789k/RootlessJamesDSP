@@ -256,4 +256,20 @@ class PreampHeadroomCalculatorTest {
         assertEquals(0.0, mismatched.peakDb, 1e-6)
         assertEquals(0.0, mismatched.safePreampDb, 1e-6)
     }
+
+    @Test
+    fun `safety margin adds fixed headroom to PEQ peak and flat response`() {
+        val margin = PreampHeadroomCalculator.SAFETY_MARGIN_DB
+        assertEquals(0.5, margin, 1e-6)
+        assertEquals(-0.5, PreampHeadroomCalculator.computeSafePreampDb(0.0, margin), 1e-6)
+        assertEquals(-0.5, PreampHeadroomCalculator.computeSafePreampDb(-4.0, margin), 1e-6)
+        assertEquals(-3.6, PreampHeadroomCalculator.computeSafePreampDb(3.01, margin), 1e-6)
+
+        val bands = listOf(
+            ParametricEqBand(1000.0, 4.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT),
+        )
+        val headroom = PreampHeadroomCalculator.computePeqHeadroom(bands, sampleRate = 48000.0)
+        assertEquals(4.0, headroom.peakDb, 0.1)
+        assertEquals(-4.5, headroom.safePreampDb, 0.1)
+    }
 }

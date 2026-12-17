@@ -444,29 +444,8 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
 
     // ── Чипы выбора полосы ──────────────────────────────────────────────────
 
-    /**
-     * Сортировка полос: сначала LS (low-shelf), потом PK (peaking) по частоте, потом HS (high-shelf).
-     * Вызывается перед buildBandChips и после add/delete.
-     */
-    private fun sortBands() {
-        val sorted = bands.sortedWith(compareBy(
-            { band ->
-                when (band.filterType) {
-                    ParametricEqFilterType.LOW_SHELF -> 0
-                    ParametricEqFilterType.PEAKING -> 1
-                    ParametricEqFilterType.HIGH_SHELF -> 2
-                    else -> 3 // Прочие типы — в конце
-                }
-            },
-            { it.frequency }
-        ))
-        bands.clear()
-        bands.addAll(sorted)
-    }
-
-    /** Создаёт по одному чипу на каждую полосу */
+    /** Создаёт по одному чипу на каждую полосу (без перестановки исходного порядка полос) */
     private fun buildBandChips() {
-        sortBands()
         binding.bandChips.removeAllViews()
         for ((i, band) in bands.withIndex()) {
             val chip = Chip(requireContext()).apply {
@@ -531,13 +510,22 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             ParametricEqFilterType.HIGH_PASS -> binding.filterTypeHighPass.isChecked = true
             ParametricEqFilterType.BAND_PASS -> binding.filterTypeBandPass.isChecked = true
             ParametricEqFilterType.NOTCH -> binding.filterTypeNotch.isChecked = true
-            ParametricEqFilterType.ALL_PASS, ParametricEqFilterType.PREAMP -> binding.filterTypePeaking.isChecked = true
+            ParametricEqFilterType.ALL_PASS, ParametricEqFilterType.PREAMP -> binding.filterTypeChips.clearCheck()
         }
+        updateControlsForFilterType(band.filterType)
         isUpdatingSliders = false
 
         binding.liveEqHint.isVisible = false
         binding.slidersSection.isVisible = true
         updateButtonStates()
+    }
+
+    private fun updateControlsForFilterType(filterType: ParametricEqFilterType) {
+        val showFreqQ = !filterType.isFlatGain
+        binding.freqSlider.isEnabled = showFreqQ
+        binding.freqInput.isEnabled = showFreqQ
+        binding.qSlider.isEnabled = showFreqQ
+        binding.qInput.isEnabled = showFreqQ
     }
 
     /** Обновляет канал выбранной полосы и применяет изменения в реальном времени */
@@ -557,6 +545,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         val band = bands[selectedIndex]
         Timber.d("LiveEQ filterType: ${band.filterType} → $filterType")
         bands[selectedIndex] = ParametricEqBand(band.frequency, band.gain, band.q, filterType, band.channel, band.uuid)
+        updateControlsForFilterType(filterType)
         refreshChipLabel(selectedIndex)
         onLiveUpdate?.invoke(bands)
         onCorrectedUpdate?.invoke(bands, preampDb)
@@ -671,10 +660,13 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                 filterResponse.leftResponseDb.maxOrNull() ?: 0.0,
                 filterResponse.rightResponseDb.maxOrNull() ?: 0.0
             )
-            if (maxPeak > 0.0) -maxPeak else 0.0
+            me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.computeSafePreampDb(
+                peakDb = maxPeak,
+                safetyMarginDb = me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.SAFETY_MARGIN_DB,
+            )
         }
         preampDb = newPreamp
-        Timber.d("LiveEQ autoPreamp computed: $preampDb dB (from real cascaded response peak)")
+        Timber.d("LiveEQ autoPreamp computed: $preampDb dB (from real cascaded response peak + safety margin)")
         // Обновляем слайдер (без триггера слушателя)
         isUpdatingSliders = true
         binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 15f)

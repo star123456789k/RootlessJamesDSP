@@ -27,6 +27,8 @@ object PreampHeadroomCalculator {
     private const val IR_SMOOTHING_HALF_RATIO = 1.029302236643492
     const val MIN_PREAMP_DB = -30.0
     const val MAX_PREAMP_DB = 15.0
+    // Fixed safety margin (dB) for Opus/lossy inter-sample & transient peaks (e.g. YouTube Music -11 LUFS)
+    const val SAFETY_MARGIN_DB = 0.5
 
     data class HeadroomResult(
         val peakDb: Double,
@@ -194,10 +196,27 @@ object PreampHeadroomCalculator {
         return leftDb to rightDb
     }
 
-    fun computeSafePreampDb(peakDb: Double): Double {
-        if (!peakDb.isFinite() || peakDb <= 0.0) return 0.0
-        val raw = -ceil(peakDb * 10.0) / 10.0
+    fun computeSafePreampDb(peakDb: Double, safetyMarginDb: Double = 0.0): Double {
+        val margin = if (safetyMarginDb.isFinite() && safetyMarginDb > 0.0) safetyMarginDb else 0.0
+        val positivePeak = if (peakDb.isFinite() && peakDb > 0.0) peakDb else 0.0
+        val totalBoost = positivePeak + margin
+        if (totalBoost <= 0.0) return 0.0
+        val raw = -ceil(totalBoost * 10.0) / 10.0
         return raw.coerceIn(MIN_PREAMP_DB, 0.0)
+    }
+
+    fun computePeqHeadroom(
+        peqBands: List<ParametricEqBand>,
+        sampleRate: Double = 48000.0,
+        safetyMarginDb: Double = SAFETY_MARGIN_DB,
+    ): HeadroomResult {
+        return computeCombinedHeadroom(
+            peqBands = peqBands,
+            irSpectrum = null,
+            sampleRate = sampleRate,
+            irSampleRate = null,
+            safetyMarginDb = safetyMarginDb,
+        )
     }
 
     fun computeCombinedHeadroom(
@@ -205,11 +224,15 @@ object PreampHeadroomCalculator {
         irSpectrum: Pair<DoubleArray, DoubleArray>?,
         sampleRate: Double = 48000.0,
         irSampleRate: Double? = null,
+        safetyMarginDb: Double = 0.0,
     ): HeadroomResult {
         val sr = if (sampleRate.isFinite() && sampleRate > 0.0) sampleRate else 48000.0
         val hasIr = irSpectrum != null
         if (peqBands.isEmpty() && !hasIr) {
-            return HeadroomResult(peakDb = 0.0, safePreampDb = 0.0)
+            return HeadroomResult(
+                peakDb = 0.0,
+                safePreampDb = computeSafePreampDb(0.0, safetyMarginDb),
+            )
         }
 
         val grid = buildFrequencyGrid(sr)
@@ -229,7 +252,7 @@ object PreampHeadroomCalculator {
         }
         return HeadroomResult(
             peakDb = peakDb,
-            safePreampDb = computeSafePreampDb(peakDb),
+            safePreampDb = computeSafePreampDb(peakDb, safetyMarginDb),
         )
     }
 

@@ -54,9 +54,6 @@ import me.timschneeberger.rootlessjamesdsp.activity.EngineLauncherActivity
 import me.timschneeberger.rootlessjamesdsp.androideq.AndroidEq
 import me.timschneeberger.rootlessjamesdsp.audio.DirectAudioRingBuffer
 import me.timschneeberger.rootlessjamesdsp.audio.ProcessingMode
-import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackCaptureClient
-import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackPcmSource
-import me.timschneeberger.rootlessjamesdsp.loopback.LoopbackCaptureUserService
 import me.timschneeberger.rootlessjamesdsp.latency.LatencyTracer
 import me.timschneeberger.rootlessjamesdsp.latency.LatencyTuning
 import me.timschneeberger.rootlessjamesdsp.latency.PcmWriteUnits
@@ -132,10 +129,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 }
             }
             if (!isRunning) return
-
-            // Loopback: формат микса фиксирован при регистрации policy, чужие
-            // сессии не отслеживаются — детект частоты и fast-path не нужны
-            if (loopbackCapture) return
 
             // [SPL] Быстрый mute: событие приходит в момент создания/гибели
             // трека плеера — раньше, чем пересозданную сессию отдаст dumpsys
@@ -373,12 +366,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val isRunning: Boolean
         get() = recorderThread != null || captureInputThread != null
 
-    // Privileged loopback capture (Shizuku): альтернативный источник PCM.
-    // Оригинал не рендерится на устройство (AudioPolicy LOOP_BACK) — mute-
-    // механика не нужна; sessionManager в этом режиме не создаётся
-    private var loopbackCapture = false
-    private var loopbackClient: LoopbackCaptureClient? = null
-
     // Session management
     private var sessionManager: RootlessSessionManager? = null
     private var sessionLossRetryCount = 0
@@ -428,8 +415,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppRepository by lazy { AppBlocklistRepository(blockedAppDatabase.appBlocklistDao()) }
     private val blockedApps by lazy { blockedAppRepository.blocklist.asLiveData() }
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
-        Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning || loopbackCapture}")
-        if (isRunning && !loopbackCapture)
+        Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
+        if (isRunning)
             recreateRecorderRequested = true
     }
 
@@ -443,21 +430,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         mediaProjectionManager = applicationContext.getSystemService<MediaProjectionManager>()!!
         notificationManager = getSystemService<NotificationManager>()!!
 
-        // Privileged loopback (Shizuku) загружается ДО sessionManager: в этом
-        // режиме mute-механика не создаётся вовсе — оригинал не рендерится на
-        // устройство, глушить нечего, и mute-эффекты на сессиях только навредили
-        // бы (заглушили бы сам loopback-микс)
-        loopbackCapture = preferences.get<Boolean>(R.string.key_privileged_loopback)
-        Timber.i("Privileged loopback capture: $loopbackCapture")
-
-        // Setup session manager (только для MediaProjection-режима)
-        if (!loopbackCapture) {
-            sessionManager = RootlessSessionManager(this)
-            sessionManager?.sessionDatabase?.setOnSessionLossListener(onSessionLossListener)
-            sessionManager?.sessionDatabase?.setOnAppProblemListener(onAppProblemListener)
-            sessionManager?.sessionDatabase?.registerOnSessionChangeListener(onSessionChangeListener)
-            sessionManager?.sessionPolicyDatabase?.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
-        }
+        // Setup session manager
+        sessionManager = RootlessSessionManager(this)
+        sessionManager?.sessionDatabase?.setOnSessionLossListener(onSessionLossListener)
+        sessionManager?.sessionDatabase?.setOnAppProblemListener(onAppProblemListener)
+        sessionManager?.sessionDatabase?.registerOnSessionChangeListener(onSessionChangeListener)
+        sessionManager?.sessionPolicyDatabase?.registerOnRestrictedSessionChangeListener(onSessionPolicyChangeListener)
 
         // Setup core engine (deferred sync until startRecording() sets the real sample rate
         // so sample-rate-dependent filters & convolver IRs are never built at 0 Hz)
@@ -562,9 +540,9 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         notificationManager.cancel(Notifications.ID_SERVICE_SESSION_LOSS)
         notificationManager.cancel(Notifications.ID_SERVICE_APPCOMPAT)
 
-        // Direct Mode and privileged loopback must work without projection extras.
+        // Direct Mode works without projection extras.
         val isDirectMode = processingMode == ProcessingMode.DIRECT
-        val needsProjection = !isDirectMode && !loopbackCapture
+        val needsProjection = !isDirectMode
         val incomingProjectionData: Intent? = if (needsProjection) {
             intent.extras?.getParcelableAs(EXTRA_MEDIA_PROJECTION_DATA)
         } else {
@@ -622,7 +600,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return START_NOT_STICKY
         }
 
-        // Active profile is ON and mode does not need MediaProjection (Direct or Shizuku loopback).
+        // Active profile is ON and mode does not need MediaProjection (Direct mode).
         if (!needsProjection) {
             mediaProjectionStartIntent = null
             mediaProjection = null
@@ -694,12 +672,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         mediaProjectionStartIntent = null
 
         // Stop recording and release engine
-        // Очищаем listener ДО обнуления ссылки: binder может продержать Stub
-        // (native GC root) неопределённое время после unbind, и пока client жив,
-        // его listener анонимно захватывает сервис → утечка (LeakCanary #3119e6b)
-        loopbackClient?.listener = null
-        loopbackClient?.stop()
-        loopbackClient = null
         stopRecording()
         releaseCaptureWakeLock()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -959,14 +931,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 }
                 requestAudioRecordRecreation()
             }
-            getString(R.string.key_privileged_loopback) -> {
-                val newMode = preferences.get<Boolean>(R.string.key_privileged_loopback)
-                if (newMode != loopbackCapture) {
-                    Timber.i("Privileged loopback mode switched to $newMode; restarting capture")
-                    loopbackCapture = newMode
-                    if (isRunning) restartRecording()
-                }
-            }
             getString(R.string.key_blocklist_allowlist_mode) -> {
                 allowlistMode = preferences.get<Boolean>(R.string.key_blocklist_allowlist_mode)
                 Timber.d("App list allowlist mode set to $allowlistMode")
@@ -1041,8 +1005,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 return
             }
         }
-        // Sanity check (only for capture-loop modes; loopback & Direct Mode do not require RECORD_AUDIO)
-        if (!AndroidEq.isEnabled && !loopbackCapture && !hasRecordPermission()) {
+        // Sanity check (only for capture-loop modes; Direct Mode does not require RECORD_AUDIO)
+        if (!AndroidEq.isEnabled && !hasRecordPermission()) {
             Timber.e("Record audio permission missing. Can't record")
             stopSelf()
             return
@@ -1058,7 +1022,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             pauseCaptureForProfile(currentDevice)
             return
         }
-        if (!AndroidEq.isEnabled && !loopbackCapture && mediaProjection == null) {
+        if (!AndroidEq.isEnabled && mediaProjection == null) {
             Timber.i("startRecording: MediaProjection not active yet; staying in standby and requesting authorization")
             isPausedForProfile = true
             sessionManager?.setPaused(true)
@@ -1110,46 +1074,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             return
         }
 
-        // Privileged loopback (Shizuku): Recording permission не нужна — sink
-        // REMOTE_SUBMIX живёт в shell-процессе UserService. Формат фиксирован
-        // policy (48 кГц стерео PCM16); смена ставки контента отключена.
-        if (loopbackCapture) {
-            Timber.i("Privileged loopback capture mode")
-            // One client per processor service. Repeated start/stop cycles create
-            // new generations inside it, not independent Shizuku bindings.
-            val client = loopbackClient ?: LoopbackCaptureClient(applicationContext).also {
-                loopbackClient = it
-            }
-            if (!client.isShizukuReady()) {
-                Timber.e("Privileged loopback: Shizuku is not running or not granted")
-                toast(getString(R.string.privileged_loopback_start_failed), false)
-                ServiceNotificationHelper.pushDisabledNotification(this)
-                stopSelf()
-                return
-            }
-            client.listener = object : LoopbackCaptureClient.Listener {
-                override fun onStarted(sampleRate: Int, channels: Int) {
-                    Timber.i("[Loopback] pipeline source ready: ${sampleRate} Hz / $channels ch")
-                }
-
-                override fun onError(code: Int, message: String) {
-                    Timber.e("[Loopback] fatal: $code $message")
-                    toast(getString(R.string.privileged_loopback_start_failed), false)
-                    stopSelf()
-                }
-
-                override fun onStopped() {
-                    Timber.i("[Loopback] capture stopped")
-                }
-            }
-            loopbackClient = client
-        }
-
         // Load preferences
-        val requestedEncoding = if (loopbackCapture) AudioEncoding.PcmShort else AudioEncoding.fromInt(
+        val requestedEncoding = AudioEncoding.fromInt(
             preferences.get<String>(R.string.key_audioformat_encoding).toIntOrNull() ?: 1
         )
-        val sampleRate = if (loopbackCapture) LoopbackCaptureUserService.SAMPLE_RATE else determineSamplingRate()
+        val sampleRate = determineSamplingRate()
         val requestedEncodingFormat = when (requestedEncoding) {
             AudioEncoding.PcmShort -> AudioFormat.ENCODING_PCM_16BIT
             else -> AudioFormat.ENCODING_PCM_FLOAT
@@ -1165,19 +1094,14 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Low-latency tuning (PEQHUB approach: persistence + debug override)
         val tuning = LatencyTuning.load(this, processingMode.isLowLatency())
-        // Privileged capture already arrives in exact 20 ms blocks. Preserve that cadence
-        // so the shell pipe never starves. In MediaProjection modes, keep read blocks bounded
-        // safely inside the r_submix AudioRecord FIFO (<= 2048 frames) to avoid input overruns.
-        val initialReadFrames = if (loopbackCapture) {
-            LoopbackCaptureUserService.PCM_BLOCK_FRAMES
+        // Keep read blocks bounded safely inside the r_submix AudioRecord FIFO (<= 2048 frames)
+        // to avoid input overruns.
+        val desiredFrames = if (tuning.readFrames > 0) {
+            maxOf(tuning.readFrames, bufferSize)
         } else {
-            val desiredFrames = if (tuning.readFrames > 0) {
-                maxOf(tuning.readFrames, bufferSize)
-            } else {
-                bufferSize
-            }
-            desiredFrames.coerceIn(MIN_CAPTURE_READ_FRAMES, MAX_CAPTURE_READ_FRAMES)
+            bufferSize
         }
+        val initialReadFrames = desiredFrames.coerceIn(MIN_CAPTURE_READ_FRAMES, MAX_CAPTURE_READ_FRAMES)
         val requestedFrames = maxOf(bufferSize, initialReadFrames)
         val recordFrameSizeBytes = 2 * bytesPerSample(encodingFormat)
         val outputFrameSizeBytes = outputFormat.channelCount * bytesPerSample(outputFormat.encoding)
@@ -1190,16 +1114,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val voiceIsolationBuffer = PlaybackBufferAdapter(sampleRate)
 
         // Create recorder and track
-        var recorder: AudioRecord? = null
+        var recorder: AudioRecord
         val track: AudioTrack
         try {
-            if (loopbackCapture) {
-                // UserService (shell UID) поднимет policy и начнёт качать PCM в
-                // pcmSource; read() ниже блокируется до первого блока
-                loopbackClient?.start()
-            } else {
-                recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
-            }
+            recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
             track = buildAudioTrack(
                 outputFormat,
                 outputBufferSizeBytes,
@@ -1212,16 +1130,13 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         catch(ex: Exception) {
             Timber.e("Failed to create initial audio record/track")
             Timber.e(ex)
-            toast(getString(R.string.privileged_loopback_start_failed), false)
-            loopbackClient?.stop()
-            loopbackClient = null
             stopSelf()
             return
         }
 
         // Clamp readFrames below the actual AudioRecord FIFO (e.g. 3072 frames on r_submix)
         // leaving at least one 1024-frame HAL block of margin so input reads never overrun.
-        val readFrames = if (!loopbackCapture && recorder != null && recorder.bufferSizeInFrames > MIN_CAPTURE_READ_FRAMES) {
+        val readFrames = if (recorder.bufferSizeInFrames > MIN_CAPTURE_READ_FRAMES) {
             val safeMaxFrames = (recorder.bufferSizeInFrames - 1024).coerceAtLeast(MIN_CAPTURE_READ_FRAMES)
             minOf(initialReadFrames, safeMaxFrames)
         } else {
@@ -1248,7 +1163,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 "Buffer size: $bufferSize; Buffer size (bytes): $bufferSizeBytes; " +
                 "HAL buffer size (bytes): ${determineBufferSize()}; " +
                 "Mode: $processingMode; Read frames: $readFrames; " +
-                "Record frames: ${recorder?.bufferSizeInFrames ?: -1}; " +
+                "Record frames: ${recorder.bufferSizeInFrames}; " +
                 "Track frames: ${track.bufferSizeInFrames}; Queue drop: disabled")
 
         val activeDevice = routingObserver.refreshCurrentDevice()
@@ -1261,16 +1176,11 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         // or destabilized IIR/convolver delay lines carry over across routes or sample rates.
         engine.resetForPipelineStart(sampleRate.toFloat(), readFrames)
 
-        // TODO Move all audio-related code to C++
-        val pcmSource: LoopbackPcmSource? = loopbackClient?.pcmSource
-        // Клиент своего поколения: finally не должен остановить чужой (новый)
-        // клиент после restart (BUG-02)
-        val ownLoopbackClient = loopbackClient
         // Уникальный токен поколения выделяем до создания потока: stopRecording()
         // инкрементит generation после нас, и поток гарантированно увидит остановку.
         // Цикл завершается даже если interrupt() не достигнут блокирующим вызовом.
         val runGeneration = captureGeneration.incrementAndGet()
-        if (!loopbackCapture && encoding == AudioEncoding.PcmFloat && recorder != null) {
+        if (encoding == AudioEncoding.PcmFloat) {
             startDecoupledDirectFloatPipeline(
                 initialRecorder = recorder,
                 track = track,
@@ -1290,7 +1200,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             var performanceHintSession: PerformanceHintManager.Session? = null
             try {
                 // Always run the audio capture/DSP thread at urgent audio priority
-                // regardless of loopbackCapture mode to prevent glitches during app switches.
+                // to prevent glitches during app switches.
                 try {
                     android.os.Process.setThreadPriority(
                         android.os.Process.THREAD_PRIORITY_URGENT_AUDIO,
@@ -1316,15 +1226,10 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                 }
                 // Rebuilding the processing pipeline must not overwrite the current
                 // session-aware notification with a false "idle" state.
-                if (loopbackCapture) {
-                    // В loopback-режиме список сессий пуст — показываем статус захвата
-                    ServiceNotificationHelper.pushLoopbackNotification(applicationContext)
-                } else {
-                    ServiceNotificationHelper.pushServiceNotification(
-                        applicationContext,
-                        notificationSessions,
-                    )
-                }
+                ServiceNotificationHelper.pushServiceNotification(
+                    applicationContext,
+                    notificationSessions,
+                )
 
                 // Буферы аллоцируются под readSamples, а не bufferSize
                 val floatBuffer = FloatArray(readSamples)
@@ -1429,48 +1334,29 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         recreateRecorderRequested = false
                         Timber.d("Recreating recorder without stopping thread...")
 
-                        if (loopbackCapture) {
-                            // Пересоздание = перезапуск UserService-захвата
-                            // (policy перерегистрируется с тем же форматом)
-                            pcmSource?.clear()
-                            loopbackClient?.let { client ->
-                                runCatching {
-                                    client.stop()
-                                    client.start()
-                                }.onFailure {
-                                    Timber.e(it, "[Loopback] capture restart failed")
-                                    stopSelf()
-                                    return@Thread
-                                }
-                            }
-                            Timber.d("Loopback capture restarted")
-                        } else {
-                            // Suspend track, release recorder
-                            recorder?.stop()
-                            track.stop()
-                            recorder?.release()
+                        // Suspend track, release recorder
+                        recorder.stop()
+                        track.stop()
+                        recorder.release()
 
-                            if (mediaProjection == null) {
-                                Timber.e("Media projection handle is null, stopping service")
-                                stopSelf()
-                                return@Thread
-                            }
-
-                            // Recreate recorder with new AudioPlaybackRecordingConfiguration
-                            recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
-                            activeAudioRecord = recorder
-                            Timber.d("Recorder recreated")
+                        if (mediaProjection == null) {
+                            Timber.e("Media projection handle is null, stopping service")
+                            stopSelf()
+                            return@Thread
                         }
+
+                        // Recreate recorder with new AudioPlaybackRecordingConfiguration
+                        recorder = buildAudioRecord(encodingFormat, sampleRate, bufferSizeBytes)
+                        activeAudioRecord = recorder
+                        Timber.d("Recorder recreated")
                     }
 
                     // Suspend core while idle
-                    // Loopback: recorder живёт в shell-процессе — только пропускаем
-                    // обработку (очередь PCM переполняется и дропает старые блоки)
-                    if(!loopbackCapture && isProcessorIdle && suspendOnIdle)
+                    if(isProcessorIdle && suspendOnIdle)
                     {
-                        if(recorder?.state == AudioRecord.STATE_INITIALIZED &&
-                            recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-                            recorder?.stop()
+                        if(recorder.state == AudioRecord.STATE_INITIALIZED &&
+                            recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
+                            recorder.stop()
                         if(track.state == AudioTrack.STATE_INITIALIZED &&
                             track.playState != AudioTrack.PLAYSTATE_STOPPED)
                             track.stop()
@@ -1498,24 +1384,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
                     // Resume recorder if suspended (capture keeps running even
                     // while the silence gate holds the output stopped)
-                    if(!loopbackCapture &&
-                        recorder?.recordingState == AudioRecord.RECORDSTATE_STOPPED) {
-                        recorder?.startRecording()
+                    if(recorder.recordingState == AudioRecord.RECORDSTATE_STOPPED) {
+                        recorder.startRecording()
                         tracer.onRecorderStarted()
                     }
 
                     // Чтение маленькими блоками (Low-latency) или полный буфер (Standard)
                     tracer.beginBlock()
                     if(encoding == AudioEncoding.PcmShort) {
-                        val samples = if (loopbackCapture)
-                            pcmSource!!.read(shortBuffer, 0, shortBuffer.size)
-                        else
-                            recorder!!.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
+                        val samples = recorder.read(shortBuffer, 0, shortBuffer.size, AudioRecord.READ_BLOCKING)
                         if (samples < 0) {
-                            if (loopbackCapture) {
-                                Timber.i("[Loopback] PCM source closed ($samples); exiting capture loop")
-                                break
-                            }
                             if (hasExternalAudioRecording()) {
                                 if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                                     track.stop()
@@ -1652,15 +1530,12 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             consecutiveWriteErrors = 0
                             ioErrorRestartCount = 0
                             tracer.onWritten(track, shortBuffer, written)
-                            if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = !loopbackCapture))
+                            if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = true))
                                 Timber.d("${engine.voiceIsolationStats()} buffer=${voiceIsolationBuffer.status}")
                         }
                     }
                     else {
-                        val samples = if (loopbackCapture)
-                            throw IllegalStateException("Float encoding is not available in loopback mode")
-                        else
-                            recorder!!.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
+                        val samples = recorder.read(floatBuffer, 0, floatBuffer.size, AudioRecord.READ_BLOCKING)
                         if (samples < 0) {
                             if (hasExternalAudioRecording()) {
                                 if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -1799,7 +1674,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             consecutiveWriteErrors = 0
                             ioErrorRestartCount = 0
                             tracer.onWritten(track, floatBuffer, written)
-                            if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = !loopbackCapture))
+                            if (voiceIsolationBuffer.onBlock(track, engine.isVoiceIsolationActive(), engine.voiceIsolationHopMs(), allowResize = true))
                                 Timber.d("${engine.voiceIsolationStats()} buffer=${voiceIsolationBuffer.status}")
                         }
                     }
@@ -1823,18 +1698,17 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     runCatching { performanceHintSession?.close() }
                 }
                 // Clean up recorder and track — только ресурсы этого поколения (BUG-02)
-                if(!loopbackCapture && recorder?.state != AudioRecord.STATE_UNINITIALIZED) {
-                    runCatching { recorder?.stop() }
+                if(recorder.state != AudioRecord.STATE_UNINITIALIZED) {
+                    runCatching { recorder.stop() }
                 }
                 if(track.state != AudioTrack.STATE_UNINITIALIZED) {
                     runCatching { track.stop() }
                 }
 
-                runCatching { recorder?.release() }
+                runCatching { recorder.release() }
                 runCatching { track.release() }
                 if (activeAudioRecord === recorder) activeAudioRecord = null
                 if (activeAudioTrack === track) activeAudioTrack = null
-                ownLoopbackClient?.stop()
                 if (captureGeneration.get() == runGeneration) {
                     releaseCaptureWakeLock()
                 }
@@ -2387,7 +2261,6 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         activeAudioTrack?.let {
             runCatching { if (it.state != AudioTrack.STATE_UNINITIALIZED) it.stop() }
         }
-        loopbackClient?.pcmSource?.close()
 
         inputThread?.interrupt()
         dspThread?.interrupt()
@@ -2700,7 +2573,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             val btRouteChanged = (currentGroup == RoutingObserver.DeviceGroup.BLUETOOTH ||
                 lastCaptureDeviceGroup == RoutingObserver.DeviceGroup.BLUETOOTH) &&
                 (currentDevice?.id != lastCaptureDeviceId || currentGroup != lastCaptureDeviceGroup)
-            val resolvedRate = if (loopbackCapture) LoopbackCaptureUserService.SAMPLE_RATE else determineSamplingRate()
+            val resolvedRate = determineSamplingRate()
             val rateChanged = lastCaptureSampleRate > 0 && resolvedRate != lastCaptureSampleRate
             if (btRouteChanged || rateChanged) {
                 Timber.i(
@@ -2797,7 +2670,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
             }
         }
 
-        val needsProjection = processingMode != ProcessingMode.DIRECT && !loopbackCapture
+        val needsProjection = processingMode != ProcessingMode.DIRECT
         if (needsProjection && mediaProjection == null) {
             Timber.i("Selected output profile '${currentDevice?.name}' active; requesting MediaProjection to resume")
             requestMediaProjectionForResume(currentDevice)

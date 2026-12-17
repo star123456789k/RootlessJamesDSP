@@ -40,6 +40,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
     private var pinnedCards = emptyList<View>()
     private val registeredPrefNames = mutableSetOf<String>()
     private var isMoreExpanded = false
+    private var secondaryFragmentsAttached = false
 
     private val primaryEffectOrder = listOf(
         R.id.card_output_control,
@@ -130,9 +131,63 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         transition.enableTransitionType(LayoutTransition.CHANGING)
         binding.cardContainer.layoutTransition = transition
 
+        // Eagerly attach only primary cards (Device Profiles, Output Control, PEQ, Convolver).
+        // All 25 secondary effect cards are created lazily when the user expands "More effects".
         childFragmentManager.beginTransaction()
             .replace(R.id.card_device_profiles, DeviceCardsFragment.newInstance())
             .replace(R.id.card_output_control, PreampCardFragment.newInstance())
+            .replace(
+                R.id.card_peq, PreferenceGroupFragment.newInstance(Constants.PREF_PEQ,
+                    R.xml.dsp_parametriceq_preferences
+                ))
+            .replace(
+                R.id.card_convolver, PreferenceGroupFragment.newInstance(Constants.PREF_CONVOLVER,
+                    R.xml.dsp_convolver_preferences
+                ))
+            .commit()
+
+        secondaryFragmentsAttached = childFragmentManager.findFragmentById(R.id.card_compressor) != null
+        if (isMoreExpanded) {
+            ensureSecondaryFragmentsAttached()
+        }
+
+        binding.moreEffectsCard.setOnClickListener {
+            isMoreExpanded = !isMoreExpanded
+            if (isMoreExpanded) {
+                ensureSecondaryFragmentsAttached()
+            }
+            updateCardVisibility()
+            applyEffectCardOrder()
+        }
+
+        collectEffectCards()
+        applyEffectCardOrder()
+
+        // Load initial preferences
+        arrayOf(R.string.key_device_profiles_enable, R.string.key_processing_mode).forEach {
+            onSharedPreferenceChanged(null, getString(it))
+        }
+
+        return binding.root
+    }
+
+    override fun onDestroyView() {
+        registeredPrefNames.forEach {
+            PreferenceCache.getPreferences(requireContext(), it)
+                .unregisterOnSharedPreferenceChangeListener(this)
+        }
+        registeredPrefNames.clear()
+        primaryCards.clear()
+        secondaryCards.clear()
+        pinnedCards = emptyList()
+        secondaryFragmentsAttached = false
+        super.onDestroyView()
+    }
+
+    private fun ensureSecondaryFragmentsAttached() {
+        if (secondaryFragmentsAttached || !isAdded) return
+        secondaryFragmentsAttached = true
+        childFragmentManager.beginTransaction()
             .replace(
                 R.id.card_compressor, PreferenceGroupFragment.newInstance(Constants.PREF_COMPANDER,
                     R.xml.dsp_compander_preferences
@@ -148,10 +203,6 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             .replace(
                 R.id.card_measurement, PreferenceGroupFragment.newInstance(Constants.PREF_MEASUREMENT,
                     R.xml.dsp_measurement_preferences
-                ))
-            .replace(
-                R.id.card_peq, PreferenceGroupFragment.newInstance(Constants.PREF_PEQ,
-                    R.xml.dsp_parametriceq_preferences
                 ))
             .replace(
                 R.id.card_dynamiceq, PreferenceGroupFragment.newInstance(Constants.PREF_DYNAMICEQ,
@@ -175,10 +226,6 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             .replace(
                 R.id.card_ddc, PreferenceGroupFragment.newInstance(Constants.PREF_DDC,
                     R.xml.dsp_ddc_preferences
-                ))
-            .replace(
-                R.id.card_convolver, PreferenceGroupFragment.newInstance(Constants.PREF_CONVOLVER,
-                    R.xml.dsp_convolver_preferences
                 ))
             .replace(
                 R.id.card_liveprog, PreferenceGroupFragment.newInstance(Constants.PREF_LIVEPROG,
@@ -240,35 +287,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
                 R.id.card_voice_isolation, PreferenceGroupFragment.newInstance(Constants.PREF_VOICE_ISOLATION,
                     R.xml.dsp_voice_isolation_preferences
                 ))
-            .commit()
-
-        binding.moreEffectsCard.setOnClickListener {
-            isMoreExpanded = !isMoreExpanded
-            updateCardVisibility()
-            applyEffectCardOrder()
-        }
-
-        collectEffectCards()
-        applyEffectCardOrder()
-
-        // Load initial preferences
-        arrayOf(R.string.key_device_profiles_enable, R.string.key_processing_mode).forEach {
-            onSharedPreferenceChanged(null, getString(it))
-        }
-
-        return binding.root
-    }
-
-    override fun onDestroyView() {
-        registeredPrefNames.forEach {
-            PreferenceCache.getPreferences(requireContext(), it)
-                .unregisterOnSharedPreferenceChangeListener(this)
-        }
-        registeredPrefNames.clear()
-        primaryCards.clear()
-        secondaryCards.clear()
-        pinnedCards = emptyList()
-        super.onDestroyView()
+            .commitAllowingStateLoss()
     }
 
     override fun onResume() {

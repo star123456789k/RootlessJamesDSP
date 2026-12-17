@@ -675,13 +675,12 @@ class MainActivity : BaseActivity() {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     fun requestCapturePermission() {
-        // Direct Mode, Shizuku loopback, and profile-standby do not acquire MediaProjection.
+        // Direct Mode and profile-standby do not acquire MediaProjection.
         val currentMode = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull()
         val isDirectMode = currentMode == 2 // ProcessingMode.DIRECT.value
-        val privilegedLoopback = prefsApp.get<Boolean>(R.string.key_privileged_loopback)
         val activeDevice = routingObserver.refreshCurrentDevice()
         val shouldCaptureNow = activeProfileManager.shouldBeActiveForDevice(activeDevice)
-        if(isDirectMode || privilegedLoopback || !shouldCaptureNow) {
+        if(isDirectMode || !shouldCaptureNow) {
             binding.powerToggle.isToggled = true
             RootlessAudioProcessorService.start(this, null)
             return

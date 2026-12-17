@@ -50,12 +50,11 @@ class EngineLauncherActivity : BaseActivity() {
 
         sdkAbove(Build.VERSION_CODES.Q) {
             val directMode = prefsApp.get<String>(R.string.key_processing_mode).toIntOrNull() == 2
-            val privilegedLoopback = prefsApp.get<Boolean>(R.string.key_privileged_loopback)
             val forceCaptureRequest = intent.getBooleanExtra(EXTRA_FORCE_CAPTURE_REQUEST, false)
             val currentDevice = routingObserver.refreshCurrentDevice()
             val shouldCaptureNow = activeProfileManager.shouldBeActiveForDevice(currentDevice)
 
-            if (directMode || privilegedLoopback || (!forceCaptureRequest && !shouldCaptureNow)) {
+            if (directMode || (!forceCaptureRequest && !shouldCaptureNow)) {
                 RootlessAudioProcessorService.start(this, null)
                 finishSilently()
                 return

@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
+import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.activity.ParametricEqualizerActivity
 import me.timschneeberger.rootlessjamesdsp.fragment.LiveEqBottomSheet
@@ -54,6 +55,7 @@ class ParametricEqualizerFragment : Fragment() {
     private var surfaceClipping = false
     private var editorBandBackup: ParametricEqBand? = null
     private var editorBandUuid: UUID? = null
+    private var isPopulatingEditor = false
     private var editorActive = false
         set(value) {
             field = value
@@ -176,6 +178,7 @@ class ParametricEqualizerFragment : Fragment() {
                     adapter.bands.deserialize(Constants.DEFAULT_PEQ)
                     editorDiscard()
                     save()
+                    flushPendingSaves()
                     val preamp = UnifiedPreampManager.getPreampDb(requireContext())
                     binding.preampInput.setValueSilently(preamp)
                     binding.equalizerSurface.setBands(adapter.bands, preamp.toDouble())
@@ -227,12 +230,15 @@ class ParametricEqualizerFragment : Fragment() {
             editorBandUuid = null
             editorActive = true
 
-            binding.freqInput.value = 1000f
-            binding.gainInput.value = 0f
-            binding.qInput.value = 1.41f
+            isPopulatingEditor = true
             setFilterTypeSelection(ParametricEqFilterType.PEAKING)
             setChannelSelection(ParametricEqChannel.LEFT_RIGHT)
             updateEditorInputsVisibility()
+            binding.freqInput.setValueSilently(1000f)
+            binding.gainInput.setValueSilently(0f)
+            binding.qInput.setValueSilently(1.41f)
+            isPopulatingEditor = false
+            editorApply()
             updateViewState()
         }
 
@@ -257,6 +263,7 @@ class ParametricEqualizerFragment : Fragment() {
                     // обновляем UI и сохраняем
                     if (isAdded && view != null) {
                         save()
+                        flushPendingSaves()
                         val preamp = UnifiedPreampManager.getPreampDb(requireContext())
                         binding.preampInput.setValueSilently(preamp)
                         binding.equalizerSurface.setBands(adapter.bands, preamp.toDouble())
@@ -380,10 +387,8 @@ class ParametricEqualizerFragment : Fragment() {
         binding.bandList.adapter = ParametricEqBandAdapter(bands).apply {
             onItemsChanged = {
                 save()
-                val updatedPreamp = UnifiedPreampManager.getPreampDb(requireContext())
-                binding.preampInput.setValueSilently(updatedPreamp)
-                binding.equalizerSurface.setBands(it.bands, updatedPreamp.toDouble())
-                updatePreampWarningState(updatedPreamp)
+                val currentPreamp = UnifiedPreampManager.getPreampDb(requireContext())
+                binding.equalizerSurface.setBands(it.bands, currentPreamp.toDouble())
                 updateViewState()
             }
 
@@ -392,12 +397,14 @@ class ParametricEqualizerFragment : Fragment() {
                 editorBandUuid = band.uuid
                 editorActive = true
 
-                binding.freqInput.value = band.frequency.toFloat()
-                binding.gainInput.value = band.gain.toFloat()
-                binding.qInput.value = band.q.toFloat()
+                isPopulatingEditor = true
                 setFilterTypeSelection(band.filterType)
                 setChannelSelection(band.channel)
                 updateEditorInputsVisibility()
+                binding.freqInput.setValueSilently(band.frequency.toFloat())
+                binding.gainInput.setValueSilently(band.gain.toFloat())
+                binding.qInput.setValueSilently(band.q.toFloat())
+                isPopulatingEditor = false
                 updateViewState()
             }
         }
@@ -443,14 +450,44 @@ class ParametricEqualizerFragment : Fragment() {
     }
 
     /**
-     * Show/hide editor inputs that are irrelevant for the selected filter type.
-     * Preamp is a flat frequency-independent gain stage, so frequency and Q
-     * have no effect and are hidden to avoid confusing the user.
+     * Show/hide and configure editor inputs for the selected filter type.
+     * Preamp hides frequency and Q; Low-Pass / High-Pass switches gainInput to slope (6..96 dB/oct).
      */
     private fun updateEditorInputsVisibility() {
-        val flatGain = getSelectedFilterType().isFlatGain
+        val type = getSelectedFilterType()
+        val flatGain = type.isFlatGain
+        val isCutoff = type == ParametricEqFilterType.LOW_PASS || type == ParametricEqFilterType.HIGH_PASS
         binding.freqInput.visibility = if (flatGain) View.GONE else View.VISIBLE
         binding.qInput.visibility = if (flatGain) View.GONE else View.VISIBLE
+
+        val prevPopulating = isPopulatingEditor
+        isPopulatingEditor = true
+        if (isCutoff) {
+            val currentVal = binding.gainInput.value
+            binding.gainInput.max = 96f
+            binding.gainInput.min = 6f
+            binding.gainInput.step = 6f
+            binding.gainInput.precision = 0
+            binding.gainInput.suffixText = "dB/oct"
+            binding.gainInput.hintText = "Slope"
+            binding.gainInput.helperText = "6 – 96 dB/oct"
+            if (currentVal < 6f) {
+                binding.gainInput.setValueSilently(48f)
+            }
+        } else {
+            val currentVal = binding.gainInput.value
+            binding.gainInput.min = -30f
+            binding.gainInput.max = 30f
+            binding.gainInput.step = 0.5f
+            binding.gainInput.precision = 2
+            binding.gainInput.suffixText = "dB"
+            binding.gainInput.hintText = getString(R.string.peq_gain)
+            binding.gainInput.helperText = getString(R.string.peq_gain_range)
+            if (currentVal > 30f) {
+                binding.gainInput.setValueSilently(0f)
+            }
+        }
+        isPopulatingEditor = prevPopulating
     }
 
     private fun getSelectedChannel(): ParametricEqChannel {
@@ -490,13 +527,17 @@ class ParametricEqualizerFragment : Fragment() {
     }
 
     private fun editorCanSave(): Boolean {
-        val freqValid = binding.freqInput.isCurrentValueValid()
         val gainValid = binding.gainInput.isCurrentValueValid()
+        if (getSelectedFilterType().isFlatGain) {
+            return gainValid
+        }
+        val freqValid = binding.freqInput.isCurrentValueValid()
         val qValid = binding.qInput.isCurrentValueValid()
         return freqValid && gainValid && qValid
     }
 
     private fun editorApply() {
+        if (isPopulatingEditor) return
         if (editorCanSave()) {
             val uuid = editorBandUuid
             val freq = binding.freqInput.value.toDouble()
@@ -573,8 +614,12 @@ class ParametricEqualizerFragment : Fragment() {
         }
     }
 
-    /** Best-effort output sample rate for stability checks; 48 kHz when undetectable. */
+    /** Best-effort output sample rate for stability checks; prefers live engine rate, else 48 kHz. */
     private fun outputSampleRate(): Double {
+        val engineRate = (context?.applicationContext as? MainApplication)?.engineSampleRate?.toDouble()
+        if (engineRate != null && engineRate.isFinite() && engineRate > 0.0) {
+            return engineRate
+        }
         val audioManager = requireContext().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return 48000.0
         return AudioSampleRateDetector.getActiveOutputSampleRate(audioManager).toDouble()

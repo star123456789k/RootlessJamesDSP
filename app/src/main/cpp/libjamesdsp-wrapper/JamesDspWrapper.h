@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <jni.h>
+#include <mutex>
 #include <vector>
 
 #include <Effects/dynamicEq.h>
@@ -29,15 +30,18 @@ typedef struct
     jmethodID callbackOnLiveprogResult;
     jmethodID callbackOnVdcParseError;
     ParametricEqProcessor* parametricEq;
-    LoudnessCorrectionProcessor* loudnessCorrection;
-    dynamicEq_t* dynamicEq;
-    lufs_normalizer_t* lufsNormalizer;
-    fet_compressor_t* fetCompressor;
-    viper_clarity_t* viperClarity;
-    field_surround_t* fieldSurround;
-    viper_agc_t* viperAgc;
-    cure_t* cure;
-    tape_t* tape;
+    // Lazily allocated on first enable via lazyInitMutex + release/acquire atomics
+    // so unused effects consume zero heap memory and zero audio-thread overhead.
+    std::mutex lazyInitMutex;
+    std::atomic<LoudnessCorrectionProcessor*> loudnessCorrection{nullptr};
+    std::atomic<dynamicEq_t*> dynamicEq{nullptr};
+    std::atomic<lufs_normalizer_t*> lufsNormalizer{nullptr};
+    std::atomic<fet_compressor_t*> fetCompressor{nullptr};
+    std::atomic<viper_clarity_t*> viperClarity{nullptr};
+    std::atomic<field_surround_t*> fieldSurround{nullptr};
+    std::atomic<viper_agc_t*> viperAgc{nullptr};
+    std::atomic<cure_t*> cure{nullptr};
+    std::atomic<tape_t*> tape{nullptr};
     // Lock-free linear gains applied with a 64-frame click-free ramp on the
     // audio thread (unified preamp at the front of the float pipeline and
     // smooth volume at the end of the float chain before clamping).

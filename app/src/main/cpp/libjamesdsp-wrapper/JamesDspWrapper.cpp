@@ -110,23 +110,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
      * audio thread), where no JNIEnv exists; it must attach on demand. */
     env->GetJavaVM(&self->vm);
     self->parametricEq = new ParametricEqProcessor();
-    self->loudnessCorrection = new LoudnessCorrectionProcessor();
-    self->dynamicEq = new dynamicEq_t();
-    dynamicEq_init(self->dynamicEq);
-    self->lufsNormalizer = new lufs_normalizer_t();
-    lufs_normalizer_init(self->lufsNormalizer);
-    self->fetCompressor = new fet_compressor_t();
-    fet_compressor_init(self->fetCompressor);
-    self->viperClarity = new viper_clarity_t();
-    viper_clarity_init(self->viperClarity);
-    self->fieldSurround = new field_surround_t();
-    field_surround_init(self->fieldSurround);
-    self->viperAgc = new viper_agc_t();
-    viper_agc_init(self->viperAgc);
-    self->cure = new cure_t();
-    cure_init(self->cure);
-    self->tape = new tape_t();
-    tape_init(self->tape);
+    // Secondary post-chain processors remain nullptr until first enabled.
 
     jclass callbackClass = env->GetObjectClass(callback);
     if (callbackClass == nullptr)
@@ -215,33 +199,35 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
     delete wrapper->parametricEq;
     wrapper->parametricEq = nullptr;
 
-    delete wrapper->loudnessCorrection;
-    wrapper->loudnessCorrection = nullptr;
+    if (auto* loudness = wrapper->loudnessCorrection.exchange(nullptr, std::memory_order_acq_rel))
+        delete loudness;
 
-    dynamicEq_destroy(wrapper->dynamicEq);
-    delete wrapper->dynamicEq;
-    wrapper->dynamicEq = nullptr;
+    if (auto* dynEq = wrapper->dynamicEq.exchange(nullptr, std::memory_order_acq_rel))
+    {
+        dynamicEq_destroy(dynEq);
+        delete dynEq;
+    }
 
-    delete wrapper->lufsNormalizer;
-    wrapper->lufsNormalizer = nullptr;
+    if (auto* lufs = wrapper->lufsNormalizer.exchange(nullptr, std::memory_order_acq_rel))
+        delete lufs;
 
-    delete wrapper->fetCompressor;
-    wrapper->fetCompressor = nullptr;
+    if (auto* fet = wrapper->fetCompressor.exchange(nullptr, std::memory_order_acq_rel))
+        delete fet;
 
-    delete wrapper->viperClarity;
-    wrapper->viperClarity = nullptr;
+    if (auto* clarity = wrapper->viperClarity.exchange(nullptr, std::memory_order_acq_rel))
+        delete clarity;
 
-    delete wrapper->fieldSurround;
-    wrapper->fieldSurround = nullptr;
+    if (auto* field = wrapper->fieldSurround.exchange(nullptr, std::memory_order_acq_rel))
+        delete field;
 
-    delete wrapper->viperAgc;
-    wrapper->viperAgc = nullptr;
+    if (auto* agc = wrapper->viperAgc.exchange(nullptr, std::memory_order_acq_rel))
+        delete agc;
 
-    delete wrapper->cure;
-    wrapper->cure = nullptr;
+    if (auto* cure = wrapper->cure.exchange(nullptr, std::memory_order_acq_rel))
+        delete cure;
 
-    delete wrapper->tape;
-    wrapper->tape = nullptr;
+    if (auto* tape = wrapper->tape.exchange(nullptr, std::memory_order_acq_rel))
+        delete tape;
 
     JamesDSPGlobalMemoryDeallocation();
 
@@ -369,30 +355,52 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_isHandleValid(J
     return true;
 }
 
+template <typename T, typename InitFn>
+static T* getOrInitProcessor(std::mutex& mu, std::atomic<T*>& slot, InitFn&& initFn)
+{
+    T* ptr = slot.load(std::memory_order_acquire);
+    if (ptr != nullptr)
+        return ptr;
+    std::lock_guard<std::mutex> lock(mu);
+    ptr = slot.load(std::memory_order_relaxed);
+    if (ptr == nullptr)
+    {
+        ptr = new T();
+        initFn(ptr);
+        slot.store(ptr, std::memory_order_release);
+    }
+    return ptr;
+}
+
 /* ViPER extras post-chain in the ViPER4Android relative order (FET comp ->
  * Cure -> Field Surround -> Clarity -> AGC), before loudness/LUFS. Each
- * stage bypasses itself when disabled. */
+ * stage bypasses itself when disabled or lazily unallocated. */
 static bool extrasActive(const JamesDspWrapper* wrapper)
 {
-    return (wrapper->fetCompressor && wrapper->fetCompressor->enabled) ||
-           (wrapper->cure && wrapper->cure->enabled) ||
-           (wrapper->fieldSurround && wrapper->fieldSurround->enabled) ||
-           (wrapper->viperClarity && wrapper->viperClarity->enabled) ||
-           (wrapper->viperAgc && wrapper->viperAgc->enabled);
+    auto* fet = wrapper->fetCompressor.load(std::memory_order_acquire);
+    auto* cure = wrapper->cure.load(std::memory_order_acquire);
+    auto* field = wrapper->fieldSurround.load(std::memory_order_acquire);
+    auto* clarity = wrapper->viperClarity.load(std::memory_order_acquire);
+    auto* agc = wrapper->viperAgc.load(std::memory_order_acquire);
+    return (fet && fet->enabled) ||
+           (cure && cure->enabled) ||
+           (field && field->enabled) ||
+           (clarity && clarity->enabled) ||
+           (agc && agc->enabled);
 }
 
 static void extrasProcess(const JamesDspWrapper* wrapper, float* data, size_t frames)
 {
-    if (wrapper->fetCompressor && wrapper->fetCompressor->enabled)
-        fet_compressor_process_interleaved(wrapper->fetCompressor, data, frames);
-    if (wrapper->cure && wrapper->cure->enabled)
-        cure_process_interleaved(wrapper->cure, data, frames);
-    if (wrapper->fieldSurround && wrapper->fieldSurround->enabled)
-        field_surround_process_interleaved(wrapper->fieldSurround, data, frames);
-    if (wrapper->viperClarity && wrapper->viperClarity->enabled)
-        viper_clarity_process_interleaved(wrapper->viperClarity, data, frames);
-    if (wrapper->viperAgc && wrapper->viperAgc->enabled)
-        viper_agc_process_interleaved(wrapper->viperAgc, data, frames);
+    if (auto* fet = wrapper->fetCompressor.load(std::memory_order_acquire); fet && fet->enabled)
+        fet_compressor_process_interleaved(fet, data, frames);
+    if (auto* cure = wrapper->cure.load(std::memory_order_acquire); cure && cure->enabled)
+        cure_process_interleaved(cure, data, frames);
+    if (auto* field = wrapper->fieldSurround.load(std::memory_order_acquire); field && field->enabled)
+        field_surround_process_interleaved(field, data, frames);
+    if (auto* clarity = wrapper->viperClarity.load(std::memory_order_acquire); clarity && clarity->enabled)
+        viper_clarity_process_interleaved(clarity, data, frames);
+    if (auto* agc = wrapper->viperAgc.load(std::memory_order_acquire); agc && agc->enabled)
+        viper_agc_process_interleaved(agc, data, frames);
 }
 
 static void applyRampedGainInterleaved(float* data, size_t frames, float targetGain, float& currentGain)
@@ -435,24 +443,28 @@ static void applyRampedGainInterleaved(float* data, size_t frames, float targetG
 
 static void processPostChain(JamesDspWrapper* wrapper, float* data, size_t frames)
 {
-    if (wrapper->parametricEq && wrapper->parametricEq->isEnabled())
+    if (wrapper->parametricEq && wrapper->parametricEq->isActive())
         wrapper->parametricEq->processInterleaved(data, frames);
 
-    if (wrapper->dynamicEq && dynamicEq_is_active(wrapper->dynamicEq))
-        dynamicEq_process_interleaved(wrapper->dynamicEq, data, frames);
+    if (auto* dynEq = wrapper->dynamicEq.load(std::memory_order_acquire);
+        dynEq && dynamicEq_is_active(dynEq))
+        dynamicEq_process_interleaved(dynEq, data, frames);
 
     if (extrasActive(wrapper))
         extrasProcess(wrapper, data, frames);
 
     /* Tape is called while enabled and while draining its fade-out. */
-    if (wrapper->tape && tape_is_active(wrapper->tape))
-        tape_process_interleaved(wrapper->tape, data, frames);
+    if (auto* tape = wrapper->tape.load(std::memory_order_acquire);
+        tape && tape_is_active(tape))
+        tape_process_interleaved(tape, data, frames);
 
-    if (wrapper->loudnessCorrection && wrapper->loudnessCorrection->isEnabled())
-        wrapper->loudnessCorrection->processInterleaved(data, frames);
+    if (auto* loudness = wrapper->loudnessCorrection.load(std::memory_order_acquire);
+        loudness && loudness->isEnabled())
+        loudness->processInterleaved(data, frames);
 
-    if (wrapper->lufsNormalizer && wrapper->lufsNormalizer->enabled)
-        lufs_normalizer_process_interleaved(wrapper->lufsNormalizer, data, frames);
+    if (auto* lufs = wrapper->lufsNormalizer.load(std::memory_order_acquire);
+        lufs && lufs->enabled)
+        lufs_normalizer_process_interleaved(lufs, data, frames);
 }
 
 // Note: Float sanitization & non-finite blowup detection happen once on the Kotlin
@@ -1508,8 +1520,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDynamicEq(JN
     jfloat mix, jint msMode)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->dynamicEq == nullptr)
-        return false;
 
     jsize length = configArr != nullptr ? env->GetArrayLength(configArr) : 0;
     if (length % DYNEQ_VALUES_PER_BAND != 0)
@@ -1525,7 +1535,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDynamicEq(JN
 
     if (!enable || count == 0 || sampleRate <= 0.0)
     {
-        dynamicEq_set_enabled(wrapper->dynamicEq, false);
+        if (auto* dynEq = wrapper->dynamicEq.load(std::memory_order_acquire))
+            dynamicEq_set_enabled(dynEq, false);
         return true;
     }
 
@@ -1533,9 +1544,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setDynamicEq(JN
     if (config == nullptr)
         return false;
 
-    dynamicEq_configure(wrapper->dynamicEq, sampleRate, config, (int)count);
-    dynamicEq_set_mix_ms(wrapper->dynamicEq, (double)mix, (int)msMode);
-    dynamicEq_set_enabled(wrapper->dynamicEq, true);
+    auto* dynEq = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->dynamicEq, dynamicEq_init);
+    dynamicEq_configure(dynEq, sampleRate, config, (int)count);
+    dynamicEq_set_mix_ms(dynEq, (double)mix, (int)msMode);
+    dynamicEq_set_enabled(dynEq, true);
 
     env->ReleaseFloatArrayElements(configArr, config, JNI_ABORT);
 
@@ -1551,12 +1563,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLoudnessCorr
     jint mode)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->loudnessCorrection == nullptr)
-        return false;
 
     if (!enable)
     {
-        wrapper->loudnessCorrection->setEnabled(false);
+        if (auto* loudness = wrapper->loudnessCorrection.load(std::memory_order_acquire))
+            loudness->setEnabled(false);
         return true;
     }
 
@@ -1568,11 +1579,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLoudnessCorr
         return false;
     }
 
-    wrapper->loudnessCorrection->configure(sampleRate, referenceLevel,
-                                           referenceOffset, attenuation,
-                                           (int)mode);
-    wrapper->loudnessCorrection->setVolume(currentVolumeDb);
-    wrapper->loudnessCorrection->setEnabled(true);
+    auto* loudness = getOrInitProcessor(
+        wrapper->lazyInitMutex, wrapper->loudnessCorrection, [](LoudnessCorrectionProcessor*) {});
+    loudness->configure(sampleRate, referenceLevel, referenceOffset, attenuation, (int)mode);
+    loudness->setVolume(currentVolumeDb);
+    loudness->setEnabled(true);
 
     LOGD("JamesDspWrapper::setLoudnessCorrection: refLevel=%.1f dB, refOffset=%.1f dB, att=%.2f, vol=%.1f dB, sr=%.0f, mode=%d",
          referenceLevel, referenceOffset, attenuation, currentVolumeDb, sampleRate, (int)mode);
@@ -1588,10 +1599,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLoudnessTuni
     jdouble isoBasePhon, jdouble isoQ)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->loudnessCorrection == nullptr)
-        return false;
 
-    wrapper->loudnessCorrection->setTuningParams(
+    auto* loudness = getOrInitProcessor(
+        wrapper->lazyInitMutex, wrapper->loudnessCorrection, [](LoudnessCorrectionProcessor*) {});
+    loudness->setTuningParams(
         lsFreq, lsSlope, lsRatio,
         hsFreq, hsSlope, hsRatio,
         isoBasePhon, isoQ);
@@ -1608,11 +1619,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLoudnessSubs
     jlong self, jboolean enable, jdouble freq, jint order, jdouble qFactor)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->loudnessCorrection == nullptr)
-        return false;
 
-    wrapper->loudnessCorrection->setSubsonicFilter(
-        enable, freq, (int)order, qFactor);
+    auto* loudness = getOrInitProcessor(
+        wrapper->lazyInitMutex, wrapper->loudnessCorrection, [](LoudnessCorrectionProcessor*) {});
+    loudness->setSubsonicFilter(enable, freq, (int)order, qFactor);
 
     LOGD("JamesDspWrapper::setLoudnessSubsonic: enable=%d, freq=%.1f Hz, order=%d, Q=%.3f",
          enable, freq, (int)order, qFactor);
@@ -1624,10 +1634,8 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLoudnessCorr
     jlong self, jdouble currentVolumeDb)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->loudnessCorrection == nullptr)
-        return false;
-
-    wrapper->loudnessCorrection->setVolume(currentVolumeDb);
+    if (auto* loudness = wrapper->loudnessCorrection.load(std::memory_order_acquire))
+        loudness->setVolume(currentVolumeDb);
     return true;
 }
 
@@ -1637,12 +1645,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLufsNormaliz
     jdouble maxGainDb, jint mode)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->lufsNormalizer == nullptr)
-        return false;
 
     if (!enable)
     {
-        lufs_normalizer_set_enabled(wrapper->lufsNormalizer, false);
+        if (auto* lufs = wrapper->lufsNormalizer.load(std::memory_order_acquire))
+            lufs_normalizer_set_enabled(lufs, false);
         return true;
     }
 
@@ -1655,9 +1662,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLufsNormaliz
         return false;
     }
 
-    lufs_normalizer_configure(wrapper->lufsNormalizer, sampleRate,
-                              targetLufs, maxGainDb, (int)mode);
-    lufs_normalizer_set_enabled(wrapper->lufsNormalizer, true);
+    auto* lufs = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->lufsNormalizer, lufs_normalizer_init);
+    lufs_normalizer_configure(lufs, sampleRate, targetLufs, maxGainDb, (int)mode);
+    lufs_normalizer_set_enabled(lufs, true);
 
     LOGD("JamesDspWrapper::setLufsNormalizer: target=%.1f LUFS, maxGain=%.1f dB, mode=%d, sr=%.0f",
          targetLufs, maxGainDb, (int)mode, sampleRate);
@@ -1670,12 +1677,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setFetCompresso
     jdouble ratio, jdouble attackMs, jdouble releaseMs, jdouble makeupDb)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->fetCompressor == nullptr)
-        return false;
 
     if (!enable)
     {
-        fet_compressor_set_enabled(wrapper->fetCompressor, false);
+        if (auto* fet = wrapper->fetCompressor.load(std::memory_order_acquire))
+            fet_compressor_set_enabled(fet, false);
         return true;
     }
 
@@ -1687,9 +1693,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setFetCompresso
         return false;
     }
 
-    fet_compressor_configure(wrapper->fetCompressor, sampleRate,
-                             thresholdDb, ratio, attackMs, releaseMs, makeupDb);
-    fet_compressor_set_enabled(wrapper->fetCompressor, true);
+    auto* fet = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->fetCompressor, fet_compressor_init);
+    fet_compressor_configure(fet, sampleRate, thresholdDb, ratio, attackMs, releaseMs, makeupDb);
+    fet_compressor_set_enabled(fet, true);
 
     LOGD("JamesDspWrapper::setFetCompressor: thr=%.1f dB, ratio=%.1f, att=%.1f ms, rel=%.1f ms, makeup=%.1f dB, sr=%.0f",
          thresholdDb, ratio, attackMs, releaseMs, makeupDb, sampleRate);
@@ -1701,12 +1707,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setViperClarity
     jlong self, jboolean enable, jdouble sampleRate, jint mode, jdouble gainDb)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->viperClarity == nullptr)
-        return false;
 
     if (!enable)
     {
-        viper_clarity_set_enabled(wrapper->viperClarity, false);
+        if (auto* clarity = wrapper->viperClarity.load(std::memory_order_acquire))
+            viper_clarity_set_enabled(clarity, false);
         return true;
     }
 
@@ -1716,8 +1721,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setViperClarity
         return false;
     }
 
-    viper_clarity_configure(wrapper->viperClarity, sampleRate, mode, gainDb);
-    viper_clarity_set_enabled(wrapper->viperClarity, true);
+    auto* clarity = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->viperClarity, viper_clarity_init);
+    viper_clarity_configure(clarity, sampleRate, mode, gainDb);
+    viper_clarity_set_enabled(clarity, true);
 
     LOGD("JamesDspWrapper::setViperClarity: mode=%d, gain=%.1f dB, sr=%.0f",
          (int)mode, gainDb, sampleRate);
@@ -1729,12 +1735,18 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setFieldSurroun
     jlong self, jboolean enable, jdouble strengthPct, jdouble midImagePct)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->fieldSurround == nullptr)
-        return false;
+
+    if (!enable)
+    {
+        if (auto* field = wrapper->fieldSurround.load(std::memory_order_acquire))
+            field_surround_set_enabled(field, false);
+        return true;
+    }
 
     // No sample-rate-dependent state: configure always applies.
-    field_surround_configure(wrapper->fieldSurround, strengthPct, midImagePct);
-    field_surround_set_enabled(wrapper->fieldSurround, enable ? true : false);
+    auto* field = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->fieldSurround, field_surround_init);
+    field_surround_configure(field, strengthPct, midImagePct);
+    field_surround_set_enabled(field, true);
 
     LOGD("JamesDspWrapper::setFieldSurround: strength=%.0f%%, mid=%.0f%%",
          strengthPct, midImagePct);
@@ -1747,12 +1759,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setViperAgc(JNI
     jdouble maxBoostDb)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->viperAgc == nullptr)
-        return false;
 
     if (!enable)
     {
-        viper_agc_set_enabled(wrapper->viperAgc, false);
+        if (auto* agc = wrapper->viperAgc.load(std::memory_order_acquire))
+            viper_agc_set_enabled(agc, false);
         return true;
     }
 
@@ -1762,8 +1773,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setViperAgc(JNI
         return false;
     }
 
-    viper_agc_configure(wrapper->viperAgc, sampleRate, targetPct, maxBoostDb);
-    viper_agc_set_enabled(wrapper->viperAgc, true);
+    auto* agc = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->viperAgc, viper_agc_init);
+    viper_agc_configure(agc, sampleRate, targetPct, maxBoostDb);
+    viper_agc_set_enabled(agc, true);
 
     LOGD("JamesDspWrapper::setViperAgc: target=%.0f%%, maxBoost=%.1f dB, sr=%.0f",
          targetPct, maxBoostDb, sampleRate);
@@ -1775,12 +1787,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setCure(JNIEnv 
     jlong self, jboolean enable, jdouble sampleRate, jint level)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->cure == nullptr)
-        return false;
 
     if (!enable)
     {
-        cure_set_enabled(wrapper->cure, false);
+        if (auto* cure = wrapper->cure.load(std::memory_order_acquire))
+            cure_set_enabled(cure, false);
         return true;
     }
 
@@ -1790,8 +1801,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setCure(JNIEnv 
         return false;
     }
 
-    cure_configure(wrapper->cure, sampleRate, level);
-    cure_set_enabled(wrapper->cure, true);
+    auto* cure = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->cure, cure_init);
+    cure_configure(cure, sampleRate, level);
+    cure_set_enabled(cure, true);
 
     LOGD("JamesDspWrapper::setCure: level=%d, sr=%.0f", (int)level, sampleRate);
     return true;
@@ -1803,14 +1815,13 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setTape(JNIEnv 
     jdouble saturationPct, jdouble biasPct, jdouble headBumpDb, jdouble mixPct)
 {
     DECLARE_WRAPPER_B
-    if (wrapper->tape == nullptr)
-        return false;
 
     if (!enable)
     {
         // The fade-out is drained by processInt16/processFloat: the module
         // stays active until the wet signal has faded to nothing.
-        tape_set_enabled(wrapper->tape, false);
+        if (auto* tape = wrapper->tape.load(std::memory_order_acquire))
+            tape_set_enabled(tape, false);
         return true;
     }
 
@@ -1822,10 +1833,11 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setTape(JNIEnv 
         return false;
     }
 
-    tape_configure(wrapper->tape, sampleRate,
+    auto* tape = getOrInitProcessor(wrapper->lazyInitMutex, wrapper->tape, tape_init);
+    tape_configure(tape, sampleRate,
                    (float)wowPct, (float)flutterPct, (float)saturationPct,
                    (float)biasPct, (float)headBumpDb, (float)mixPct);
-    tape_set_enabled(wrapper->tape, true);
+    tape_set_enabled(tape, true);
 
     LOGD("JamesDspWrapper::setTape: wow=%.0f%%, flutter=%.0f%%, sat=%.0f%%, bias=%.0f, bump=%.1f dB, mix=%.0f%%, sr=%.0f",
          wowPct, flutterPct, saturationPct, biasPct, headBumpDb, mixPct, sampleRate);

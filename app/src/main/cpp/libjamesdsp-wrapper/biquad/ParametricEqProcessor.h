@@ -78,6 +78,11 @@ public:
 
     void setEnabled(bool enabled);
     bool isEnabled() const { return enabled.load(std::memory_order_acquire); }
+    bool isActive() const
+    {
+        return enabled.load(std::memory_order_acquire) ||
+               fadeActive.load(std::memory_order_acquire);
+    }
 
     // Process interleaved stereo float audio in-place (numFrames = stereo frames).
     void processInterleaved(float* data, size_t numFrames);
@@ -95,6 +100,7 @@ private:
         BiQuad bqR;
         int filterType = PEQ_PEAKING;
         int channelMode = PEQ_CHAN_BOTH;
+        double frequency = 0.0;
         bool enabled = true;
         bool isPreamp = false;
         double preampLinear = 1.0;
@@ -116,6 +122,8 @@ private:
     std::mutex configMutex;
 
     std::atomic<bool> enabled{false};
+    std::atomic<bool> fadeActive{false};
+    bool wasEnabledAudio{false}; // audio thread only
     double sampleRate{48000.0}; // config thread only
 
     // Audio-thread-only scratch buffers (pre-allocated in constructor)

@@ -61,6 +61,16 @@ object ConvolverSampleRateFiles {
                     matchedRate = nearestHigher,
                 )
             }
+            if (fallbackFile.isBlank()) {
+                val nearestLower = map.keys.filter { it < sampleRate }.maxOrNull()
+                if (nearestLower != null) {
+                    return Resolution(
+                        file = map.getValue(nearestLower),
+                        isNativeRate = false,
+                        matchedRate = nearestLower,
+                    )
+                }
+            }
         }
         return Resolution(file = fallbackFile, isNativeRate = false, matchedRate = null)
     }

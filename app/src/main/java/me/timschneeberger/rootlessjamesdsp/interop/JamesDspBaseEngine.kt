@@ -397,16 +397,18 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     Constants.PREF_SQUIG -> applyMergedPeqAndSquig()
                     Constants.PREF_LOUDNESS -> {
                         if (supportsLoudnessCorrection()) {
-                            // Apply user-tunable shelf/contour parameters
-                            setLoudnessTuning(
-                                lsFreq, lsSlope, lsRatio,
-                                hsFreq, hsSlope, hsRatio,
-                                isoBasePhon, isoQ
-                            )
-                            // Apply subsonic filter parameters
-                            setLoudnessSubsonic(
-                                subsonicEnabled, subsonicFreq, subsonicOrder, subsonicQ
-                            )
+                            if (loudnessEnabled) {
+                                // Apply user-tunable shelf/contour parameters
+                                setLoudnessTuning(
+                                    lsFreq, lsSlope, lsRatio,
+                                    hsFreq, hsSlope, hsRatio,
+                                    isoBasePhon, isoQ
+                                )
+                                // Apply subsonic filter parameters
+                                setLoudnessSubsonic(
+                                    subsonicEnabled, subsonicFreq, subsonicOrder, subsonicQ
+                                )
+                            }
                             // Enable/disable system volume tracking
                             setLoudnessAutoVolume(loudnessEnabled && loudnessAutoVolume)
                             // Determine the effective volume: auto-tracked or manual
@@ -569,7 +571,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
         // Handle disabled state before everything else
         if(!enable || !File(path).exists() || File(path).isDirectory) {
-            UnifiedPreampManager.clearIrSpectrum()
+            UnifiedPreampManager.clearIrSpectrum(context)
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             return true
         }
@@ -612,7 +614,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
         if(imp == null) {
             Timber.e("setConvolver: Failed to read IR")
-            UnifiedPreampManager.clearIrSpectrum()
+            UnifiedPreampManager.clearIrSpectrum(context)
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.Corrupted)
             return false
@@ -621,10 +623,14 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         // check frame count
         if(info[1] == 0) {
             Timber.e("setConvolver: IR has no frames")
-            UnifiedPreampManager.clearIrSpectrum()
+            UnifiedPreampManager.clearIrSpectrum(context)
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.NoFrames)
             return false
+        }
+
+        if (optimizationMode == 2 && info[0] == 4) {
+            Timber.w("setConvolver: 4-channel True Stereo IR detected; minimum-phase conversion bypassed to preserve spatial phase/ITD")
         }
 
         // check if advSetting was invalid
@@ -633,7 +639,6 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid)
         }
 
-        UnifiedPreampManager.updateIrSpectrum(context, imp, info[0], info[1], targetSampleRate)
         return setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
     }
 
