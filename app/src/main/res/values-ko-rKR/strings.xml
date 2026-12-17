@@ -146,6 +146,7 @@
     <string name="output_control_postgain">프리앰프</string>
     <string name="preamp_card_title">프리앰프</string>
     <string name="preamp_safe_baseline">안전 기준선: %1$.1f dB (최대 피크 %2$+.1f dB)</string>
+    <string name="preamp_safe_baseline_margin">안전 기준선: %1$.1f dB (안전 마진)</string>
     <string name="preamp_safe_baseline_flat">안전 기준선: 0.0 dB (부스트 없음)</string>
     <string name="preamp_clipping_warning">클리핑 위험! 안전 기준선(%1$.1f dB) 초과 — 탭하여 복원</string>
     <string name="peq_preamp_range">-30 dB에서 +15 dB 사이의 값</string>

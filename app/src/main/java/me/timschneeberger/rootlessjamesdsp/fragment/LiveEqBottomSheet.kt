@@ -651,8 +651,18 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
      * Обновляет preampDb, слайдер, колбэки и график.
      */
     private fun applyAutoPreamp() {
+        val margin = me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.SAFETY_MARGIN_DB
         val newPreamp = if (bands.isEmpty()) {
-            0.0
+            val ctx = context
+            val convEnabled = ctx != null &&
+                me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
+                    .getPreferences(ctx, me.timschneeberger.rootlessjamesdsp.utils.Constants.PREF_CONVOLVER)
+                    .getBoolean(ctx.getString(R.string.key_convolver_enable), false)
+            if (convEnabled) {
+                me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.computeSafePreampDb(0.0, margin)
+            } else {
+                0.0
+            }
         } else {
             val calculator = me.timschneeberger.rootlessjamesdsp.utils.ParametricEqResponseCalculator()
             val filterResponse = calculator.compute(bands.toList(), 0.0)
@@ -662,7 +672,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             )
             me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.computeSafePreampDb(
                 peakDb = maxPeak,
-                safetyMarginDb = me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.SAFETY_MARGIN_DB,
+                safetyMarginDb = margin,
             )
         }
         preampDb = newPreamp

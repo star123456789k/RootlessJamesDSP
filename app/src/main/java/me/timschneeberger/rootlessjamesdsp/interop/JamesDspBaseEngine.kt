@@ -41,9 +41,35 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     private val syncScope = CoroutineScope(Dispatchers.IO)
     private val syncMutex = Mutex()
     private val pendingCacheReset = AtomicBoolean(false)
+    private val pendingEffectStateReset = AtomicBoolean(false)
+    private val appliedEffectEnabled = HashMap<String, Boolean>()
+    @Volatile
+    private var lastConvolverSourceKey: ConvolverSourceKey? = null
     @Volatile
     private var lastSyncJob: Job? = null
     protected val cache = PreferenceCache(context)
+
+    private data class ConvolverSourceKey(
+        val enable: Boolean,
+        val path: String,
+        val lastModified: Long,
+        val length: Long,
+        val targetSampleRate: Int,
+        val optimizationMode: Int,
+        val waveEditStr: String,
+    )
+
+    /**
+     * Subclasses that own a fresh native DSP handle (e.g. [JamesDspLocalEngine])
+     * can return true to skip redundant disable JNI calls & write-locks for
+     * effects that have never been enabled on the current handle.
+     */
+    protected open fun canSkipAlreadyDisabledEffects(): Boolean = false
+
+    protected fun resetAppliedEffectState() {
+        pendingEffectStateReset.set(true)
+        lastConvolverSourceKey = null
+    }
 
     override fun close() {
         Timber.d("Closing engine")
@@ -90,6 +116,10 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         Timber.d("Synchronizing with preferences... (forced: %s)", forceUpdateNamespaces?.joinToString(";") { it })
 
         syncMutex.withLock {
+            if (pendingEffectStateReset.getAndSet(false)) {
+                appliedEffectEnabled.clear()
+                lastConvolverSourceKey = null
+            }
             if (pendingCacheReset.getAndSet(false)) {
                 cache.clear()
                 cache.markChangesAsCommitted()
@@ -338,6 +368,18 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                 return res
             }
 
+            fun applyEffect(key: String, enable: Boolean, block: () -> Boolean): Boolean {
+                if (!enable && canSkipAlreadyDisabledEffects() && appliedEffectEnabled[key] != true) {
+                    appliedEffectEnabled[key] = false
+                    return true
+                }
+                val ok = block()
+                if (ok) {
+                    appliedEffectEnabled[key] = enable
+                }
+                return ok
+            }
+
             val succeededNamespaces = ArrayList<String>(targets.size)
             targets.forEach {
                 Timber.i("Committing new changes in namespace '$it'")
@@ -360,111 +402,148 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                             setPreamp(UnifiedPreampManager.getPreampDb(context))
                         }
                     }
-                    Constants.PREF_COMPANDER -> setCompander(compEnabled, compTimeConst, compGranularity, compTfTransforms, compResponse)
-                    Constants.PREF_BASS -> setBassBoost(bassEnabled, bassMaxGain)
-                    Constants.PREF_EQ -> setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
+                    Constants.PREF_COMPANDER -> applyEffect(it, compEnabled) {
+                        setCompander(compEnabled, compTimeConst, compGranularity, compTfTransforms, compResponse)
+                    }
+                    Constants.PREF_BASS -> applyEffect(it, bassEnabled) {
+                        setBassBoost(bassEnabled, bassMaxGain)
+                    }
+                    Constants.PREF_EQ -> applyEffect(it, eqEnabled) {
+                        setMultiEqualizer(eqEnabled, eqFilterType, eqInterpolationMode, eqBands)
+                    }
                     Constants.PREF_GEQ -> {
                         if (supportsParametricEqCascade()) {
-                            setEqPhaseMode(geqLinearPhase)
-                            setGraphicEq(geqEnabled, geqBands)
+                            applyEffect(it, geqEnabled) {
+                                setEqPhaseMode(geqLinearPhase)
+                                setGraphicEq(geqEnabled, geqBands)
+                            }
                         } else {
                             applyMergedPeqAndSquig()
                         }
                     }
                     Constants.PREF_PEQ -> applyMergedPeqAndSquig()
                     Constants.PREF_DYNAMICEQ -> {
-                        val bands = DynamicEqBandList()
-                        bands.deserialize(dynEqBandsStr)
-                        setDynamicEq(
-                            dynEqEnabled && bands.isNotEmpty(),
-                            sampleRate.toDouble(),
-                            bands.toList(),
-                            dynEqMix,
-                            dynEqMsMode
-                        )
+                        val bands = if (dynEqEnabled) {
+                            DynamicEqBandList().apply { deserialize(dynEqBandsStr) }
+                        } else {
+                            DynamicEqBandList()
+                        }
+                        val active = dynEqEnabled && bands.isNotEmpty()
+                        applyEffect(it, active) {
+                            setDynamicEq(
+                                active,
+                                sampleRate.toDouble(),
+                                bands.toList(),
+                                dynEqMix,
+                                dynEqMsMode
+                            )
+                        }
                     }
-                    Constants.PREF_REVERB -> setReverb(reverbEnabled, reverbPreset)
-                    Constants.PREF_STEREOWIDE -> setStereoEnhancement(swEnabled, swMode)
-                    Constants.PREF_CROSSFEED -> setCrossfeed(crossfeedEnabled, crossfeedMode)
-                    Constants.PREF_TUBE -> setVacuumTube(tubeEnabled, tubeDrive)
-                    Constants.PREF_HARMONIC_EXPANDER -> setHarmonicExpander(harmExpEnabled, harmExpGains, harmExpCrossover, harmExpMix)
-                    Constants.PREF_SUBHARMONIC_EXPANDER -> setSubHarmonicExpander(subHarmExpEnabled, subHarmExpGains, subHarmExpCrossover, subHarmExpMix)
-                    Constants.PREF_NOSR2R -> setNosR2R(nosR2REnabled, nosR2RTargetRate, nosR2RBitDepth,
-                        nosR2RTolerance, nosR2RDeviationGrowth, nosR2RHarmony, nosR2RSerial,
-                        nosR2RJitter, nosR2RAddHarmonics, nosR2RInvertPhase)
-                    Constants.PREF_DDC -> setVdc(ddcEnabled, ddcFile)
-                    Constants.PREF_LIVEPROG -> setLiveprog(liveProgEnabled, liveprogFile)
+                    Constants.PREF_REVERB -> applyEffect(it, reverbEnabled) {
+                        setReverb(reverbEnabled, reverbPreset)
+                    }
+                    Constants.PREF_STEREOWIDE -> applyEffect(it, swEnabled) {
+                        setStereoEnhancement(swEnabled, swMode)
+                    }
+                    Constants.PREF_CROSSFEED -> applyEffect(it, crossfeedEnabled) {
+                        setCrossfeed(crossfeedEnabled, crossfeedMode)
+                    }
+                    Constants.PREF_TUBE -> applyEffect(it, tubeEnabled) {
+                        setVacuumTube(tubeEnabled, tubeDrive)
+                    }
+                    Constants.PREF_HARMONIC_EXPANDER -> applyEffect(it, harmExpEnabled) {
+                        setHarmonicExpander(harmExpEnabled, harmExpGains, harmExpCrossover, harmExpMix)
+                    }
+                    Constants.PREF_SUBHARMONIC_EXPANDER -> applyEffect(it, subHarmExpEnabled) {
+                        setSubHarmonicExpander(subHarmExpEnabled, subHarmExpGains, subHarmExpCrossover, subHarmExpMix)
+                    }
+                    Constants.PREF_NOSR2R -> applyEffect(it, nosR2REnabled) {
+                        setNosR2R(nosR2REnabled, nosR2RTargetRate, nosR2RBitDepth,
+                            nosR2RTolerance, nosR2RDeviationGrowth, nosR2RHarmony, nosR2RSerial,
+                            nosR2RJitter, nosR2RAddHarmonics, nosR2RInvertPhase)
+                    }
+                    Constants.PREF_DDC -> applyEffect(it, ddcEnabled) {
+                        setVdc(ddcEnabled, ddcFile)
+                    }
+                    Constants.PREF_LIVEPROG -> applyEffect(it, liveProgEnabled) {
+                        setLiveprog(liveProgEnabled, liveprogFile)
+                    }
                     Constants.PREF_SQUIG -> applyMergedPeqAndSquig()
                     Constants.PREF_LOUDNESS -> {
                         if (supportsLoudnessCorrection()) {
-                            if (loudnessEnabled) {
-                                // Apply user-tunable shelf/contour parameters
-                                setLoudnessTuning(
-                                    lsFreq, lsSlope, lsRatio,
-                                    hsFreq, hsSlope, hsRatio,
-                                    isoBasePhon, isoQ
-                                )
-                                // Apply subsonic filter parameters
-                                setLoudnessSubsonic(
-                                    subsonicEnabled, subsonicFreq, subsonicOrder, subsonicQ
+                            val loudnessOk = applyEffect("loudness", loudnessEnabled) {
+                                if (loudnessEnabled) {
+                                    // Apply user-tunable shelf/contour parameters
+                                    setLoudnessTuning(
+                                        lsFreq, lsSlope, lsRatio,
+                                        hsFreq, hsSlope, hsRatio,
+                                        isoBasePhon, isoQ
+                                    )
+                                    // Apply subsonic filter parameters
+                                    setLoudnessSubsonic(
+                                        subsonicEnabled, subsonicFreq, subsonicOrder, subsonicQ
+                                    )
+                                }
+                                // Enable/disable system volume tracking
+                                setLoudnessAutoVolume(loudnessEnabled && loudnessAutoVolume)
+                                // Determine the effective volume: auto-tracked or manual
+                                val effectiveVolume = if (loudnessEnabled && loudnessAutoVolume)
+                                    getCurrentMediaVolumeDb() else loudnessVolume.toDouble()
+                                setLoudnessCorrection(
+                                    loudnessEnabled, sampleRate.toDouble(),
+                                    loudnessRefLevel.toDouble(), loudnessRefOffset.toDouble(),
+                                    loudnessAttenuation.toDouble(), effectiveVolume,
+                                    loudnessMode
                                 )
                             }
-                            // Enable/disable system volume tracking
-                            setLoudnessAutoVolume(loudnessEnabled && loudnessAutoVolume)
-                            // Determine the effective volume: auto-tracked or manual
-                            val effectiveVolume = if (loudnessEnabled && loudnessAutoVolume)
-                                getCurrentMediaVolumeDb() else loudnessVolume.toDouble()
-                            setLoudnessCorrection(
-                                loudnessEnabled, sampleRate.toDouble(),
-                                loudnessRefLevel.toDouble(), loudnessRefOffset.toDouble(),
-                                loudnessAttenuation.toDouble(), effectiveVolume,
-                                loudnessMode
-                            )
                             // LUFS targeting runs after loudness correction
-                            setLufsNormalizer(
-                                lufsEnabled, sampleRate.toDouble(),
-                                lufsTarget, lufsMaxGain, lufsMode
-                            )
+                            val lufsOk = applyEffect("lufs", lufsEnabled) {
+                                setLufsNormalizer(
+                                    lufsEnabled, sampleRate.toDouble(),
+                                    lufsTarget, lufsMaxGain, lufsMode
+                                )
+                            }
+                            loudnessOk && lufsOk
                         } else {
                             true
                         }
                     }
-                    Constants.PREF_FETCOMP -> {
+                    Constants.PREF_FETCOMP -> applyEffect(it, fetCompEnabled) {
                         setFetCompressor(
                             fetCompEnabled, sampleRate.toDouble(),
                             fetCompThreshold, fetCompRatio,
                             fetCompAttack, fetCompRelease, fetCompMakeup
                         )
                     }
-                    Constants.PREF_CLARITY -> {
+                    Constants.PREF_CLARITY -> applyEffect(it, clarityEnabled) {
                         setViperClarity(
                             clarityEnabled, sampleRate.toDouble(),
                             clarityMode, clarityGain
                         )
                     }
-                    Constants.PREF_FIELDSURROUND -> {
+                    Constants.PREF_FIELDSURROUND -> applyEffect(it, fieldSurroundEnabled) {
                         setFieldSurround(
                             fieldSurroundEnabled,
                             fieldSurroundStrength, fieldSurroundMid
                         )
                     }
-                    Constants.PREF_AGC -> {
+                    Constants.PREF_AGC -> applyEffect(it, agcEnabled) {
                         setViperAgc(
                             agcEnabled, sampleRate.toDouble(),
                             agcTarget, agcMaxBoost
                         )
                     }
-                    Constants.PREF_CURE -> {
+                    Constants.PREF_CURE -> applyEffect(it, cureEnabled) {
                         setCure(cureEnabled, sampleRate.toDouble(), cureLevel)
                     }
-                    Constants.PREF_TAPE -> {
+                    Constants.PREF_TAPE -> applyEffect(it, tapeEnabled) {
                         setTape(
                             tapeEnabled, sampleRate.toDouble(),
                             tapeWow, tapeFlutter, tapeSaturation,
                             tapeBias, tapeHeadBump, tapeMix
                         )
                     }
-                    Constants.PREF_VOICE_ISOLATION -> {
+                    Constants.PREF_VOICE_ISOLATION -> applyEffect(it, voiceIsolationEnabled) {
                         setVoiceIsolation(
                             voiceIsolationEnabled, sampleRate.toDouble(),
                             voiceIsolationReduction, voiceIsolationVoiceReduction,
@@ -567,12 +646,21 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     fun setConvolver(enable: Boolean, impulseResponsePath: String, optimizationMode: Int, waveEditStr: String): Boolean
     {
         val path = FileLibraryPreference.createFullPathCompat(context, impulseResponsePath)
+        val file = File(path)
         val targetSampleRate = sampleRate.toInt()
+        val disabledKey = ConvolverSourceKey(false, "", 0L, 0L, 0, 0, "")
 
         // Handle disabled state before everything else
-        if(!enable || !File(path).exists() || File(path).isDirectory) {
+        if (!enable || !file.exists() || file.isDirectory) {
             UnifiedPreampManager.clearIrSpectrum(context)
-            setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
+            if (canSkipAlreadyDisabledEffects() && lastConvolverSourceKey?.enable != true) {
+                lastConvolverSourceKey = disabledKey
+                return true
+            }
+            val ok = setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
+            if (ok) {
+                lastConvolverSourceKey = disabledKey
+            }
             return true
         }
 
@@ -580,6 +668,20 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         if (targetSampleRate <= 0) {
             Timber.w("setConvolver: skipping, sample rate not yet known ($targetSampleRate)")
             return false
+        }
+
+        val sourceKey = ConvolverSourceKey(
+            enable = true,
+            path = path,
+            lastModified = file.lastModified(),
+            length = file.length(),
+            targetSampleRate = targetSampleRate,
+            optimizationMode = optimizationMode,
+            waveEditStr = waveEditStr,
+        )
+        if (lastConvolverSourceKey == sourceKey) {
+            Timber.d("setConvolver: IR unchanged ($path @ ${targetSampleRate}Hz); skipping reload")
+            return true
         }
 
         val advConv = waveEditStr.split(";")
@@ -615,6 +717,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         if(imp == null) {
             Timber.e("setConvolver: Failed to read IR")
             UnifiedPreampManager.clearIrSpectrum(context)
+            lastConvolverSourceKey = null
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.Corrupted)
             return false
@@ -624,6 +727,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         if(info[1] == 0) {
             Timber.e("setConvolver: IR has no frames")
             UnifiedPreampManager.clearIrSpectrum(context)
+            lastConvolverSourceKey = null
             setConvolverInternal(false, FloatArray(0), 0, 0, 0, targetSampleRate)
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.NoFrames)
             return false
@@ -639,7 +743,9 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             callbacks?.onConvolverParseError(ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid)
         }
 
-        return setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
+        val applied = setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
+        lastConvolverSourceKey = if (applied) sourceKey else null
+        return applied
     }
 
     fun setGraphicEq(enable: Boolean, bands: String): Boolean

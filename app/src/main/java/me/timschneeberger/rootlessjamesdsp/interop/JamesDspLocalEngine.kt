@@ -115,9 +115,12 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         }
         super.sampleRate = newSampleRate
         lastLoadedConvolver = null
+        resetAppliedEffectState()
         clearCache()
         syncWithPreferences()
     }
+
+    override fun canSkipAlreadyDisabledEffects(): Boolean = true
 
     override var sampleRate: Float
         set(value) {
@@ -153,6 +156,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             handle = 0
             handleClosed = true
             lastLoadedConvolver = null
+            resetAppliedEffectState()
             if (oldHandle != 0L) {
                 JamesDspWrapper.free(oldHandle)
                 Timber.d("Handle $oldHandle has been freed")

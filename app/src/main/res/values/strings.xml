@@ -465,6 +465,7 @@
     <string name="output_control_postgain">Preamp</string>
     <string name="preamp_card_title">Preamp</string>
     <string name="preamp_safe_baseline">Safe baseline: %1$.1f dB (peak %2$+.1f dB)</string>
+    <string name="preamp_safe_baseline_margin">Safe baseline: %1$.1f dB (safety margin)</string>
     <string name="preamp_safe_baseline_flat">Safe baseline: 0.0 dB (no boost)</string>
     <string name="preamp_clipping_warning">Clipping risk! Exceeds safe baseline (%1$.1f dB) — tap to reset</string>
 
@@ -1208,12 +1209,6 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="squig_import_target_done">Custom target loaded: %1$s</string>
     <string name="squig_import_target_failed">Failed to import target: %1$s</string>
     <string name="squig_custom_target">Custom Target</string>
-
-    <!-- Privileged loopback capture (Shizuku) -->
-    <string name="privileged_loopback">Privileged capture (Shizuku)</string>
-    <string name="privileged_loopback_summary">Capture the media mix through a Shizuku AudioPolicy loopback instead of MediaProjection. Removes the loud-start burst in Shorts/Reels feeds entirely. Requires a running Shizuku and Android 13+.</string>
-    <string name="notification_loopback_active">Privileged loopback capture</string>
-    <string name="privileged_loopback_start_failed">Privileged loopback failed to start. Check that Shizuku is running and authorized.</string>
 
     <!-- Active output profiles auto On/Off -->
     <string name="title_activity_active_profiles">Active profiles</string>

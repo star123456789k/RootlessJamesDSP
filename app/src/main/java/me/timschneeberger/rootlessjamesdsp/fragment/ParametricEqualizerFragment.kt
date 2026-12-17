@@ -24,6 +24,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.ParametricEqualizerActivity
 import me.timschneeberger.rootlessjamesdsp.fragment.LiveEqBottomSheet
 import me.timschneeberger.rootlessjamesdsp.adapter.ParametricEqBandAdapter
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentParametricEqBinding
+import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
 import me.timschneeberger.rootlessjamesdsp.model.ApoImportResult
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBand
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
@@ -41,6 +42,7 @@ import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.to
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
 import timber.log.Timber
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class ParametricEqualizerFragment : Fragment() {
     private lateinit var binding: FragmentParametricEqBinding
@@ -368,12 +370,13 @@ class ParametricEqualizerFragment : Fragment() {
 
     private fun loadBands(savedInstanceState: Bundle?) {
         val bands = ParametricEqBandList()
-        val prefs = requireContext().getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
+        val prefs = PreferenceCache.getPreferences(requireContext(), Constants.PREF_PEQ)
         val dataSaved = savedInstanceState?.getBundle(STATE_BANDS)
         if (dataSaved != null) {
             bands.fromBundle(dataSaved)
         } else {
-            val bandString = prefs?.getString(getString(R.string.key_peq_bands), Constants.DEFAULT_PEQ)!!
+            val bandString = prefs.getString(getString(R.string.key_peq_bands), Constants.DEFAULT_PEQ)
+                ?: Constants.DEFAULT_PEQ
             bands.deserialize(bandString)
         }
 
@@ -402,7 +405,15 @@ class ParametricEqualizerFragment : Fragment() {
                 setChannelSelection(band.channel)
                 updateEditorInputsVisibility()
                 binding.freqInput.setValueSilently(band.frequency.toFloat())
-                binding.gainInput.setValueSilently(band.gain.toFloat())
+                val isCutoff = band.filterType == ParametricEqFilterType.LOW_PASS ||
+                    band.filterType == ParametricEqFilterType.HIGH_PASS
+                val displayGain = if (isCutoff) {
+                    val effectiveSlope = if (band.gain < 6.0) 48.0 else band.gain.coerceIn(6.0, 96.0)
+                    ((effectiveSlope / 12.0).roundToInt().coerceIn(1, 8) * 12).toFloat()
+                } else {
+                    band.gain.toFloat()
+                }
+                binding.gainInput.setValueSilently(displayGain)
                 binding.qInput.setValueSilently(band.q.toFloat())
                 isPopulatingEditor = false
                 updateViewState()
@@ -451,7 +462,7 @@ class ParametricEqualizerFragment : Fragment() {
 
     /**
      * Show/hide and configure editor inputs for the selected filter type.
-     * Preamp hides frequency and Q; Low-Pass / High-Pass switches gainInput to slope (6..96 dB/oct).
+     * Preamp hides frequency and Q; Low-Pass / High-Pass switches gainInput to slope (12..96 dB/oct, step 12).
      */
     private fun updateEditorInputsVisibility() {
         val type = getSelectedFilterType()
@@ -465,14 +476,19 @@ class ParametricEqualizerFragment : Fragment() {
         if (isCutoff) {
             val currentVal = binding.gainInput.value
             binding.gainInput.max = 96f
-            binding.gainInput.min = 6f
-            binding.gainInput.step = 6f
+            binding.gainInput.min = 12f
+            binding.gainInput.step = 12f
             binding.gainInput.precision = 0
             binding.gainInput.suffixText = "dB/oct"
             binding.gainInput.hintText = "Slope"
-            binding.gainInput.helperText = "6 – 96 dB/oct"
-            if (currentVal < 6f) {
+            binding.gainInput.helperText = "12 – 96 dB/oct"
+            if (currentVal < 12f) {
                 binding.gainInput.setValueSilently(48f)
+            } else {
+                val snapped = ((currentVal / 12f).roundToInt().coerceIn(1, 8) * 12).toFloat()
+                if (snapped != currentVal) {
+                    binding.gainInput.setValueSilently(snapped)
+                }
             }
         } else {
             val currentVal = binding.gainInput.value
@@ -675,10 +691,10 @@ class ParametricEqualizerFragment : Fragment() {
         if (!hadBandSave && pendingPreamp == null) return
 
         if (hadBandSave) {
-            ctx.getSharedPreferences(Constants.PREF_PEQ, Context.MODE_PRIVATE)
+            PreferenceCache.getPreferences(ctx, Constants.PREF_PEQ)
                 .edit()
                 .putString(ctx.getString(R.string.key_peq_bands), adapter.bands.serialize())
-                .apply()
+                .commit()
             val updatedPreamp = UnifiedPreampManager.recalculateFromPrefs(
                 ctx,
                 outputSampleRate(),

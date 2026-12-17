@@ -178,10 +178,10 @@ class PreampCardFragment : Fragment() {
             defaultTrackActiveTint?.let { b.preampSlider.trackActiveTintList = it }
             defaultValueColors?.let { b.preampValue.setTextColor(it) }
             defaultStatusColors?.let { b.preampStatus.setTextColor(it) }
-            b.preampStatus.text = if (peakDb > 0.05f || safeBaselineDb < -0.05f) {
-                getString(R.string.preamp_safe_baseline, safeBaselineDb, peakDb)
-            } else {
-                getString(R.string.preamp_safe_baseline_flat)
+            b.preampStatus.text = when {
+                peakDb > 0.05f -> getString(R.string.preamp_safe_baseline, safeBaselineDb, peakDb)
+                safeBaselineDb < -0.05f -> getString(R.string.preamp_safe_baseline_margin, safeBaselineDb)
+                else -> getString(R.string.preamp_safe_baseline_flat)
             }
             b.preampStatus.isClickable = false
         }
