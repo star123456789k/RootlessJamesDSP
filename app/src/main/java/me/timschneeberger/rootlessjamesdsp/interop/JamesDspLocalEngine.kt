@@ -491,6 +491,10 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         return withNativeHandleExclusive { JamesDspWrapper.setLiveprog(it, enable, name, script) } ?: false
     }
 
+    override fun setLiveprogBeforeConvolver(enable: Boolean): Boolean {
+        return withNativeHandleExclusive { JamesDspWrapper.setLiveprogBeforeConvolver(it, enable) } ?: false
+    }
+
     override fun setParametricEqCascade(
         enable: Boolean,
         sampleRate: Double,

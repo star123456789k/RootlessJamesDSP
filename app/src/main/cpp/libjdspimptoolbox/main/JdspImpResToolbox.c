@@ -512,7 +512,7 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 	float *pFrameBuffer = NULL;
 	jint *javaAdvSetPtr = NULL;
 	jint advSetBuf[6] = { -80, -100, 0, 0, 0, 0 };
-	float *splittedBuffer[4] = { NULL, NULL, NULL, NULL };
+	float *splittedBuffer[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 	unsigned int channels = 0;
 	drwav_uint64 frameCount = 0;
 	jfloatArray outbuf = NULL;
@@ -523,12 +523,15 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 		goto cleanup;
 
 	pFrameBuffer = loadAudioFile(mIRFileName, (double)targetSampleRate, &channels, &frameCount, 0);
-	if (!pFrameBuffer || channels == 0 || channels == 3 || channels > 4 || frameCount == 0 || frameCount > MAX_IR_FRAMES)
+	if (!pFrameBuffer || (channels != 1 && channels != 2 && channels != 4 && channels != 8) || frameCount == 0 || frameCount > MAX_IR_FRAMES)
 		goto cleanup;
 
 	// Never apply minimum-phase conversion to 4-channel True Stereo BRIRs:
 	// minimum-phase destroys binaural ITD and inter-channel spatial phase.
 	if (channels == 4 && convMode == 2)
+		convMode = 0;
+	// 8-channel Dual-Bus PAE BRIRs are pre-mastered; bypass trimming and min-phase.
+	if (channels == 8)
 		convMode = 0;
 
 	jsize javaAdvSetSize = (*env)->GetArrayLength(env, jadvParam);
@@ -574,7 +577,7 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 		int range[2] = { 0, (int)frameCount };
 		float startCutdB = (float)advSetBuf[0];
 		float endCutdB = (float)advSetBuf[1];
-		float *outPtr[4] = { NULL, NULL, NULL, NULL };
+		float *outPtr[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 		int xLen;
 
 		if (convMode == 1)
@@ -682,19 +685,22 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 	else
 	{
 		int xLen = (int)frameCount;
-		for (unsigned int i = 0; i < channels; i++)
+		if (channels <= 4)
 		{
-			int shiftAmt = advSetBuf[i + 2];
-			if (shiftAmt < 0 || shiftAmt >= xLen)
+			for (unsigned int i = 0; i < channels; i++)
 			{
-				shiftAmt = 0;
-				isAdvSetValid = 0;
-			}
-			if (shiftAmt > 0)
-			{
-				circshift(splittedBuffer[i], xLen, shiftAmt);
-				for (int j = 0; j < shiftAmt; j++)
-					splittedBuffer[i][j] = 0.0f;
+				int shiftAmt = advSetBuf[i + 2];
+				if (shiftAmt < 0 || shiftAmt >= xLen)
+				{
+					shiftAmt = 0;
+					isAdvSetValid = 0;
+				}
+				if (shiftAmt > 0)
+				{
+					circshift(splittedBuffer[i], xLen, shiftAmt);
+					for (int j = 0; j < shiftAmt; j++)
+						splittedBuffer[i][j] = 0.0f;
+				}
 			}
 		}
 		crc32 = channel_joinFloat_crc(splittedBuffer, channels, pFrameBuffer, (unsigned int)frameCount);
@@ -714,7 +720,7 @@ JNIEXPORT jfloatArray JNICALL Java_me_timschneeberger_rootlessjamesdsp_interop_J
 		(*env)->SetFloatArrayRegion(env, outbuf, 0, frameCountTotal, pFrameBuffer);
 
 cleanup:
-	for (unsigned int i = 0; i < 4; i++)
+	for (unsigned int i = 0; i < 8; i++)
 	{
 		if (splittedBuffer[i])
 			free(splittedBuffer[i]);

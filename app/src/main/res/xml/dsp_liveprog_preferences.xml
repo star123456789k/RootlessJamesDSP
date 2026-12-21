@@ -14,6 +14,12 @@
             android:dialogTitle="@string/liveprog_file"
             app:type="Liveprog"
             app:iconSpaceReserved="false"/>
+        <me.timschneeberger.rootlessjamesdsp.preference.MaterialSwitchPreference
+            android:key="@string/key_liveprog_before_convolver"
+            android:title="@string/liveprog_before_convolver"
+            android:summary="@string/liveprog_before_convolver_summary"
+            android:defaultValue="false"
+            app:iconSpaceReserved="false"/>
         <Preference
             android:title="@string/liveprog_additional_params"
             android:key="@string/key_liveprog_params"

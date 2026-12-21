@@ -390,6 +390,8 @@
 
     <string name="liveprog_enable">Live programmable DSP</string>
     <string name="liveprog_file">Liveprog script</string>
+    <string name="liveprog_before_convolver">Run before Convolver</string>
+    <string name="liveprog_before_convolver_summary">Process Liveprog (e.g. DRX10K) prior to Convolver to preserve binaural spatial cues (always enabled for 8ch Dual-Bus IR)</string>
     <string name="liveprog_additional_params">Additional script parameters</string>
     <string name="liveprog_additional_params_not_supported">Selected script has no customizable parameters</string>
     <string name="liveprog_not_found">Script not found</string>

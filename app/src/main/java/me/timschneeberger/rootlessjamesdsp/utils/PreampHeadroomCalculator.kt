@@ -53,10 +53,17 @@ object PreampHeadroomCalculator {
         }
     }
 
+    private fun practicalStereoEnvelope(reA: Double, imA: Double, reB: Double, imB: Double): Double {
+        val mono = hypot(reA + reB, imA + imB)
+        val anti = hypot(reA - reB, imA - imB)
+        val uncorr = sqrt(reA * reA + imA * imA + reB * reB + imB * imB)
+        return maxOf(mono, maxOf(anti, uncorr))
+    }
+
     /**
      * Computes L/R IR magnitude response in dB on [gridFreqs] using power-of-two FFT,
-     * practical complex stereo envelope for 4-channel true-stereo IRs, and
-     * 1/12-octave RMS smoothing across FFT bins.
+     * practical complex stereo envelope for 4-channel true-stereo and 8-channel dual-bus
+     * PAE IRs, and 1/12-octave RMS smoothing across FFT bins.
      */
     fun computeIrSpectrumDb(
         ir: FloatArray,
@@ -68,7 +75,7 @@ object PreampHeadroomCalculator {
         val zeroL = DoubleArray(gridFreqs.size)
         val zeroR = DoubleArray(gridFreqs.size)
         if (irFrames <= 0 || sampleRate <= 0 || gridFreqs.isEmpty()) return zeroL to zeroR
-        if (irChannels != 1 && irChannels != 2 && irChannels != 4) return zeroL to zeroR
+        if (irChannels != 1 && irChannels != 2 && irChannels != 4 && irChannels != 8) return zeroL to zeroR
         if (ir.size < irFrames.toLong() * irChannels.toLong()) return zeroL to zeroR
 
         val analyzeFrames = minOf(irFrames, MAX_IR_ANALYZE_FRAMES)
@@ -118,7 +125,7 @@ object PreampHeadroomCalculator {
                     binMagR[k] = hypot(re1[k], im1[k])
                 }
             }
-            else -> {
+            4 -> {
                 // True-stereo 2x2 matrix [LL=0, LR=1, RL=2, RR=3]:
                 // practical complex stereo envelope max(|H_LL + H_RL|, |H_LL - H_RL|, sqrt(|H_LL|^2 + |H_RL|^2))
                 val re0 = chRe[0]; val im0 = chIm[0]
@@ -126,19 +133,37 @@ object PreampHeadroomCalculator {
                 val re2 = chRe[2]; val im2 = chIm[2]
                 val re3 = chRe[3]; val im3 = chIm[3]
                 for (k in 0 until bins) {
-                    val r0 = re0[k]; val i0 = im0[k]
-                    val r2 = re2[k]; val i2 = im2[k]
-                    val monoL = hypot(r0 + r2, i0 + i2)
-                    val antiL = hypot(r0 - r2, i0 - i2)
-                    val uncorrL = sqrt(r0 * r0 + i0 * i0 + r2 * r2 + i2 * i2)
-                    binMagL[k] = maxOf(monoL, maxOf(antiL, uncorrL))
+                    binMagL[k] = practicalStereoEnvelope(re0[k], im0[k], re2[k], im2[k])
+                    binMagR[k] = practicalStereoEnvelope(re1[k], im1[k], re3[k], im3[k])
+                }
+            }
+            else -> {
+                // Dual-Bus 8ch PAE [P_LL=0, P_LR=1, P_RL=2, P_RR=3, A_LL=4, A_LR=5, A_RL=6, A_RR=7]:
+                // Since mPri + mAmb = 1, bound per-bin response by max(env(P+A), env(P), env(A)).
+                val pRe0 = chRe[0]; val pIm0 = chIm[0]
+                val pRe1 = chRe[1]; val pIm1 = chIm[1]
+                val pRe2 = chRe[2]; val pIm2 = chIm[2]
+                val pRe3 = chRe[3]; val pIm3 = chIm[3]
+                val aRe0 = chRe[4]; val aIm0 = chIm[4]
+                val aRe1 = chRe[5]; val aIm1 = chIm[5]
+                val aRe2 = chRe[6]; val aIm2 = chIm[6]
+                val aRe3 = chRe[7]; val aIm3 = chIm[7]
+                for (k in 0 until bins) {
+                    val envPL = practicalStereoEnvelope(pRe0[k], pIm0[k], pRe2[k], pIm2[k])
+                    val envAL = practicalStereoEnvelope(aRe0[k], aIm0[k], aRe2[k], aIm2[k])
+                    val envSumL = practicalStereoEnvelope(
+                        pRe0[k] + aRe0[k], pIm0[k] + aIm0[k],
+                        pRe2[k] + aRe2[k], pIm2[k] + aIm2[k],
+                    )
+                    binMagL[k] = maxOf(envSumL, maxOf(envPL, envAL))
 
-                    val r1 = re1[k]; val i1 = im1[k]
-                    val r3 = re3[k]; val i3 = im3[k]
-                    val monoR = hypot(r1 + r3, i1 + i3)
-                    val antiR = hypot(r1 - r3, i1 - i3)
-                    val uncorrR = sqrt(r1 * r1 + i1 * i1 + r3 * r3 + i3 * i3)
-                    binMagR[k] = maxOf(monoR, maxOf(antiR, uncorrR))
+                    val envPR = practicalStereoEnvelope(pRe1[k], pIm1[k], pRe3[k], pIm3[k])
+                    val envAR = practicalStereoEnvelope(aRe1[k], aIm1[k], aRe3[k], aIm3[k])
+                    val envSumR = practicalStereoEnvelope(
+                        pRe1[k] + aRe1[k], pIm1[k] + aIm1[k],
+                        pRe3[k] + aRe3[k], pIm3[k] + aIm3[k],
+                    )
+                    binMagR[k] = maxOf(envSumR, maxOf(envPR, envAR))
                 }
             }
         }

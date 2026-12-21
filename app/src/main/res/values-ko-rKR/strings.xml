@@ -134,6 +134,8 @@
     <string name="ddc_file">DDC 파일</string>
     <string name="liveprog_enable">실시간 프로그래밍 DSP</string>
     <string name="liveprog_file">Liveprog 스크립트</string>
+    <string name="liveprog_before_convolver">컨볼버 앞단에서 실행</string>
+    <string name="liveprog_before_convolver_summary">바이노럴 ILD/ITD 정위 왜곡을 막기 위해 컨볼버 진입 전에 Liveprog(예: DRX10K)를 실행합니다 (8채널 듀얼 버스 IR은 자동 적용)</string>
     <string name="liveprog_additional_params">추가 스크립트 매개변수</string>
     <string name="liveprog_additional_params_not_supported">선택된 스크립트에는 사용자 지정 가능한 매개변수가 없습니다</string>
     <string name="liveprog_not_found">스크립트를 찾을 수 없음</string>

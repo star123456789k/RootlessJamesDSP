@@ -58,7 +58,7 @@
                 android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Primary 3 cards pinned at top: Output Control, PEQ, Convolver -->
+        <!-- Primary 4 cards pinned at top: Output Control, PEQ, Convolver, LiveProg -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -88,6 +88,17 @@
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_convolver"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="1dp">
+
+            <androidx.fragment.app.FragmentContainerView
+                android:id="@+id/card_liveprog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>
@@ -259,18 +270,6 @@
 
             <androidx.fragment.app.FragmentContainerView
                 android:id="@+id/card_ddc"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content" />
-        </com.google.android.material.card.MaterialCardView>
-
-        <com.google.android.material.card.MaterialCardView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="1dp"
-            android:visibility="gone">
-
-            <androidx.fragment.app.FragmentContainerView
-                android:id="@+id/card_liveprog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content" />
         </com.google.android.material.card.MaterialCardView>

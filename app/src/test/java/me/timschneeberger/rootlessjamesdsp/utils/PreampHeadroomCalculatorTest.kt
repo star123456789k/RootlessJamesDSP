@@ -324,4 +324,87 @@ class PreampHeadroomCalculatorTest {
         assertEquals(1.0, combined.peakDb, 0.3)
         assertEquals(-1.0, combined.safePreampDb, 0.3)
     }
+
+    @Test
+    fun `dual-bus 8ch complementary split matches 4ch reference headroom`() {
+        val frames = 128
+        val ir4 = FloatArray(frames * 4)
+        val ir8 = FloatArray(frames * 8)
+        // Reference 4ch impulse: LL=1.0, LR=0.1, RL=0.4, RR=0.9 (P=60%, A=40%)
+        val ref = floatArrayOf(1.0f, 0.1f, 0.4f, 0.9f)
+        for (c in 0 until 4) {
+            ir4[c] = ref[c]
+            ir8[c] = ref[c] * 0.6f
+            ir8[c + 4] = ref[c] * 0.4f
+        }
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(48000.0)
+        val spec4 = PreampHeadroomCalculator.computeIrSpectrumDb(ir4, 4, frames, 48000, grid)
+        val spec8 = PreampHeadroomCalculator.computeIrSpectrumDb(ir8, 8, frames, 48000, grid)
+        val res4 = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), spec4, 48000.0)
+        val res8 = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), spec8, 48000.0)
+        assertEquals(res4.peakDb, res8.peakDb, 0.05)
+        assertEquals(res4.safePreampDb, res8.safePreampDb, 1e-6)
+    }
+
+    @Test
+    fun `dual-bus 8ch bounds dominant Primary-only and Ambient-only peaks`() {
+        val frames = 128
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(48000.0)
+
+        // Primary dominant (+6.02 dB), Ambient cancels Primary in sum (LL: +2.0 vs -1.5)
+        val irPriDom = FloatArray(frames * 8)
+        irPriDom[0] = 2.0f   // P_LL = +2.0 (+6.02 dB)
+        irPriDom[4] = -1.5f  // A_LL = -1.5 (sum = +0.5, would underreport without max(P,A,P+A))
+        val specPri = PreampHeadroomCalculator.computeIrSpectrumDb(irPriDom, 8, frames, 48000, grid)
+        val resPri = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), specPri, 48000.0)
+        assertEquals(6.0206, resPri.peakDb, 0.05)
+        assertEquals(-6.1, resPri.safePreampDb, 1e-6)
+
+        // Ambient dominant (+6.02 dB), Primary cancels Ambient in sum
+        val irAmbDom = FloatArray(frames * 8)
+        irAmbDom[3] = -1.5f  // P_RR = -1.5
+        irAmbDom[7] = 2.0f   // A_RR = +2.0 (+6.02 dB)
+        val specAmb = PreampHeadroomCalculator.computeIrSpectrumDb(irAmbDom, 8, frames, 48000, grid)
+        val resAmb = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), specAmb, 48000.0)
+        assertEquals(6.0206, resAmb.peakDb, 0.05)
+        assertEquals(-6.1, resAmb.safePreampDb, 1e-6)
+    }
+
+    @Test
+    fun `dual-bus 8ch combines with PEQ boost and cut across audible band`() {
+        val sr = 48000.0
+        val frames = 16384
+        val ir8 = FloatArray(frames * 8)
+        // Build a +5 dB @ 2 kHz peaking filter impulse split 50/50 across Primary & Ambient
+        val boost2k = ParametricEqBand(2000.0, 5.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT)
+        val c = BiquadUtils.computeCoefficients(boost2k.frequency, boost2k.gain, boost2k.q, boost2k.filterType, sr)
+        val b0 = c.b0 / c.a0; val b1 = c.b1 / c.a0; val b2 = c.b2 / c.a0
+        val a1 = c.a1 / c.a0; val a2 = c.a2 / c.a0
+        var x1 = 0.0; var x2 = 0.0; var y1 = 0.0; var y2 = 0.0
+        for (n in 0 until frames) {
+            val x = if (n == 0) 1.0 else 0.0
+            val y = (b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2).toFloat()
+            // P_LL, P_RR, A_LL, A_RR
+            ir8[n * 8 + 0] = y * 0.5f
+            ir8[n * 8 + 3] = y * 0.5f
+            ir8[n * 8 + 4] = y * 0.5f
+            ir8[n * 8 + 7] = y * 0.5f
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y.toDouble()
+        }
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(sr)
+        val spec8 = PreampHeadroomCalculator.computeIrSpectrumDb(ir8, 8, frames, 48000, grid)
+        val irOnly = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), spec8, sr, irSampleRate = sr)
+        assertEquals(5.0, irOnly.peakDb, 0.3)
+
+        val cut3 = listOf(ParametricEqBand(2000.0, -3.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT))
+        val withCut = PreampHeadroomCalculator.computeCombinedHeadroom(cut3, spec8, sr, irSampleRate = sr)
+        assertEquals(2.0, withCut.peakDb, 0.3)
+        assertEquals(-2.0, withCut.safePreampDb, 0.3)
+
+        val boost2 = listOf(ParametricEqBand(2000.0, 2.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT))
+        val withBoost = PreampHeadroomCalculator.computeCombinedHeadroom(boost2, spec8, sr, irSampleRate = sr)
+        assertEquals(7.0, withBoost.peakDb, 0.3)
+        assertEquals(-7.0, withBoost.safePreampDb, 0.3)
+    }
 }

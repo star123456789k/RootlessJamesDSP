@@ -58,6 +58,7 @@ object JamesDspWrapper {
                            harmony: Int, serialNumber: Long,
                            jitterAmount: Double, harmonicsAmount: Double, invertPhase: Boolean): Boolean
     external fun setLiveprog(self: JamesDspHandle, enable: Boolean, id: String, liveprogContent: String): Boolean
+    external fun setLiveprogBeforeConvolver(self: JamesDspHandle, enable: Boolean): Boolean
 
     // Time-domain parametric EQ (biquad cascade)
     external fun setParametricEq(

@@ -248,7 +248,7 @@ object UnifiedPreampManager {
                     config.convMode,
                     advSetting,
                 )
-                if (imp != null && info[1] > 0 && (info[0] == 1 || info[0] == 2 || info[0] == 4)) {
+                if (imp != null && info[1] > 0 && (info[0] == 1 || info[0] == 2 || info[0] == 4 || info[0] == 8)) {
                     failedIrFingerprint = null
                     updateIrSpectrum(appContext, imp, info[0], info[1], sampleRateInt, config.fingerprint)
                     recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)

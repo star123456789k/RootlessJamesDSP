@@ -1,0 +1,161 @@
+desc:ASH 7.1.4 Dual-Bus STFT PAE Separator (spl0/1=Primary, spl2/3=Ambient)
+//tags: stft spatial pae
+// Requires custom JamesDSP fork with 4-bus LiveProg (spl0..spl3) + 8ch Dual True-Stereo Convolver.
+// Pairs with jamesdsp_ash_714_pae_8ch_48k_v4_3.wav (ch0..3=Primary Front LCR, ch4..7=Ambient 7.1.4).
+
+slider1:0.75<0.0,1.0,0.01>PAE Separation Strength
+slider2:0.0<-12.0,9.0,0.1>Ambient Trim (dB)
+slider3:250<80,600,10>Bass Anchor to Primary (Hz)
+
+@init
+slider1 = 0.75;
+slider2 = 0.0;
+slider3 = 250;
+
+fftLen = 1024;
+ovp = 4;
+tfRes = 1.0;
+halfBins = fftLen / 2;
+sr = 48000;
+srate > 0 ? (sr = srate;);
+
+strength = slider1;
+ambGainLin = pow(10, slider2 / 20);
+bassBin = floor(slider3 * fftLen / sr);
+
+// 4 independent STFT descriptors (6 int32 each; 32-float stride)
+idxPL = 0;
+idxPR = 32;
+idxAL = 64;
+idxAR = 96;
+
+memreq = stftCheckMemoryRequirement(idxPL, fftLen, ovp, tfRes);
+memreq = stftCheckMemoryRequirement(idxPR, fftLen, ovp, tfRes);
+memreq = stftCheckMemoryRequirement(idxAL, fftLen, ovp, tfRes);
+memreq = stftCheckMemoryRequirement(idxAR, fftLen, ovp, tfRes);
+
+// 4 independent STFT internal structs (exact memreq floats each + guard padding)
+stftPL = 128;
+stftPR = stftPL + memreq + 16;
+stftAL = stftPR + memreq + 16;
+stftAR = stftAL + memreq + 16;
+
+hop = stftInit(idxPL, stftPL);
+hop = stftInit(idxPR, stftPR);
+hop = stftInit(idxAL, stftAL);
+hop = stftInit(idxAR, stftAR);
+
+// In-place STFT working buffers (must hold fftLen + 2 complex Cartesian floats)
+bufStride = fftLen + 16;
+bufPL = stftAR + memreq + 16;
+bufPR = bufPL + bufStride;
+bufAL = bufPR + bufStride;
+bufAR = bufAL + bufStride;
+
+// Hop-sized output buffers decoupled from in-place input accumulation
+outStride = hop + 16;
+outPL = bufAR + bufStride;
+outPR = outPL + outStride;
+outAL = outPR + outStride;
+outAR = outAL + outStride;
+
+// Per-bin Hermitian cross-spectrum & temporal mask smoothing state (halfBins + 1)
+binStride = halfBins + 16;
+powL = outAR + outStride;
+powR = powL + binStride;
+crossRe = powR + binStride;
+crossIm = crossRe + binStride;
+maskState = crossIm + binStride;
+
+alphaSmooth = 0.65;
+oneMinusAlpha = 1.0 - alphaSmooth;
+bufpos = 0;
+
+@sample
+bufPL[bufpos] = spl0;
+bufPR[bufpos] = spl1;
+pL = outPL[bufpos];
+pR = outPR[bufpos];
+aL = outAL[bufpos];
+aR = outAR[bufpos];
+
+bufpos += 1;
+bufpos >= hop ? (
+  cplexLen = stftForward(bufPL, idxPL, stftPL);
+  cplexLen = stftForward(bufPR, idxPR, stftPR);
+
+  k = 0;
+  idx = 0;
+  loop(halfBins + 1,
+    reL = bufPL[idx];
+    imL = bufPL[idx + 1];
+    reR = bufPR[idx];
+    imR = bufPR[idx + 1];
+
+    pLL = reL * reL + imL * imL;
+    pRR = reR * reR + imR * imR;
+    cRe = reL * reR + imL * imR;
+    cIm = imL * reR - reL * imR;
+
+    powL[k] = alphaSmooth * powL[k] + oneMinusAlpha * pLL;
+    powR[k] = alphaSmooth * powR[k] + oneMinusAlpha * pRR;
+    crossRe[k] = alphaSmooth * crossRe[k] + oneMinusAlpha * cRe;
+    crossIm[k] = alphaSmooth * crossIm[k] + oneMinusAlpha * cIm;
+
+    // Normalized 2x2 Hermitian eigenvalue PAE (Goodwin-Jot / Merimaa PCA):
+    // Keeps hard-panned and ITD-panned dry point sources 100% in Primary while
+    // routing uncorrelated equal-energy diffuse ambience to Ambient (float32-safe).
+    sumP = powL[k] + powR[k] + $EPS;
+    invSum = 1.0 / sumP;
+    nDiff = (powL[k] - powR[k]) * invSum;
+    nCRe = 2.0 * crossRe[k] * invSum;
+    nCIm = 2.0 * crossIm[k] * invSum;
+    disc = sqrt(nDiff * nDiff + nCRe * nCRe + nCIm * nCIm);
+    disc > 1.0 ? (disc = 1.0;);
+    ambRatio = 1.0 - disc;
+
+    // Lock bass <= bassBin 100% to Primary front plane (zero low-end phase drift)
+    k <= bassBin ? (
+      mAmb = 0.0;
+    ) : (
+      mRaw = ambRatio * strength;
+      mAmb = 0.55 * maskState[k] + 0.45 * mRaw;
+    );
+    maskState[k] = mAmb;
+    mPri = 1.0 - mAmb;
+    mAmbGain = mAmb * ambGainLin;
+
+    bufAL[idx] = reL * mAmbGain;
+    bufAL[idx + 1] = imL * mAmbGain;
+    bufAR[idx] = reR * mAmbGain;
+    bufAR[idx + 1] = imR * mAmbGain;
+
+    bufPL[idx] = reL * mPri;
+    bufPL[idx + 1] = imL * mPri;
+    bufPR[idx] = reR * mPri;
+    bufPR[idx + 1] = imR * mPri;
+
+    k += 1;
+    idx += 2;
+  );
+
+  stftBackward(bufPL, idxPL, stftPL);
+  stftBackward(bufPR, idxPR, stftPR);
+  stftBackward(bufAL, idxAL, stftAL);
+  stftBackward(bufAR, idxAR, stftAR);
+
+  i = 0;
+  loop(hop,
+    outPL[i] = bufPL[i];
+    outPR[i] = bufPR[i];
+    outAL[i] = bufAL[i];
+    outAR[i] = bufAR[i];
+    i += 1;
+  );
+  bufpos = 0;
+);
+
+spl0 = pL;
+spl1 = pR;
+spl2 = aL;
+spl3 = aR;

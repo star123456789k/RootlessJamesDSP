@@ -32,7 +32,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
     private var updateNoticeOnClick: (() -> Unit)? = null
     private var updateNoticeOnCloseClick: (() -> Unit)? = null
 
-    /** Primary effect cards pinned at top in fixed order: Output Control, PEQ, Convolver. */
+    /** Primary effect cards pinned at top in fixed order: Output Control, PEQ, Convolver, LiveProg. */
     private val primaryCards = mutableListOf<EffectCard>()
     /** Additional effect cards hidden under the "More" toggle until expanded. */
     private val secondaryCards = mutableListOf<EffectCard>()
@@ -46,6 +46,7 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         R.id.card_output_control,
         R.id.card_peq,
         R.id.card_convolver,
+        R.id.card_liveprog,
     )
 
     /** Maps the inner card id (FragmentContainerView) to its prefs file and enable key. */
@@ -131,8 +132,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
         transition.enableTransitionType(LayoutTransition.CHANGING)
         binding.cardContainer.layoutTransition = transition
 
-        // Eagerly attach only primary cards (Device Profiles, Output Control, PEQ, Convolver).
-        // All 25 secondary effect cards are created lazily when the user expands "More effects".
+        // Eagerly attach only primary cards (Device Profiles, Output Control, PEQ, Convolver, LiveProg).
+        // All remaining secondary effect cards are created lazily when the user expands "More effects".
         childFragmentManager.beginTransaction()
             .replace(R.id.card_device_profiles, DeviceCardsFragment.newInstance())
             .replace(R.id.card_output_control, PreampCardFragment.newInstance())
@@ -143,6 +144,10 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             .replace(
                 R.id.card_convolver, PreferenceGroupFragment.newInstance(Constants.PREF_CONVOLVER,
                     R.xml.dsp_convolver_preferences
+                ))
+            .replace(
+                R.id.card_liveprog, PreferenceGroupFragment.newInstance(Constants.PREF_LIVEPROG,
+                    R.xml.dsp_liveprog_preferences
                 ))
             .commit()
 
@@ -226,10 +231,6 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             .replace(
                 R.id.card_ddc, PreferenceGroupFragment.newInstance(Constants.PREF_DDC,
                     R.xml.dsp_ddc_preferences
-                ))
-            .replace(
-                R.id.card_liveprog, PreferenceGroupFragment.newInstance(Constants.PREF_LIVEPROG,
-                    R.xml.dsp_liveprog_preferences
                 ))
             .replace(
                 R.id.card_tube, PreferenceGroupFragment.newInstance(Constants.PREF_TUBE,

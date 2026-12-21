@@ -230,6 +230,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             cache.select(Constants.PREF_LIVEPROG)
             val liveProgEnabled = cache.get(R.string.key_liveprog_enable, false)
             val liveprogFile = cache.get(R.string.key_liveprog_file, "")
+            val liveprogBeforeConvolver = cache.get(R.string.key_liveprog_before_convolver, false)
 
             cache.select(Constants.PREF_LOUDNESS)
             val loudnessEnabled = cache.get(R.string.key_loudness_enable, false)
@@ -463,8 +464,14 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                     Constants.PREF_DDC -> applyEffect(it, ddcEnabled) {
                         setVdc(ddcEnabled, ddcFile)
                     }
-                    Constants.PREF_LIVEPROG -> applyEffect(it, liveProgEnabled) {
-                        setLiveprog(liveProgEnabled, liveprogFile)
+                    Constants.PREF_LIVEPROG -> {
+                        val orderOk = applyEffect("liveprog_before_convolver", liveprogBeforeConvolver) {
+                            setLiveprogBeforeConvolver(liveprogBeforeConvolver)
+                        }
+                        val scriptOk = applyEffect(it, liveProgEnabled) {
+                            setLiveprog(liveProgEnabled, liveprogFile)
+                        }
+                        orderOk && scriptOk
                     }
                     Constants.PREF_SQUIG -> applyMergedPeqAndSquig()
                     Constants.PREF_LOUDNESS -> {
@@ -734,6 +741,9 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         if (optimizationMode == 2 && info[0] == 4) {
             Timber.w("setConvolver: 4-channel True Stereo IR detected; minimum-phase conversion bypassed to preserve spatial phase/ITD")
         }
+        if (info[0] == 8 && optimizationMode != 0) {
+            Timber.i("setConvolver: 8-channel Dual-Bus PAE IR detected; trimming and minimum-phase conversion bypassed")
+        }
 
         // check if advSetting was invalid
         if(info[3] == 0) {
@@ -925,6 +935,7 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
     // Smooth volume (root mode): separate output gain stage that stays active
     // even when the user disables the output control card
     open fun setSmoothVolumeDb(db: Double): Boolean = false
+    open fun setLiveprogBeforeConvolver(enable: Boolean): Boolean = true
     abstract fun setReverb(enable: Boolean, preset: Int): Boolean
     abstract fun setCrossfeed(enable: Boolean, mode: Int): Boolean
     abstract fun setCrossfeedCustom(enable: Boolean, fcut: Int, feed: Int): Boolean

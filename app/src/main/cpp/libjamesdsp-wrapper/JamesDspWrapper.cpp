@@ -960,7 +960,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
 
     int success = 1;
     if (impulseResponse == nullptr || env->GetArrayLength(impulseResponse) <= 0 ||
-        irFrames <= 0 || (irChannels != 1 && irChannels != 2 && irChannels != 4))
+        irFrames <= 0 || (irChannels != 1 && irChannels != 2 && irChannels != 4 && irChannels != 8))
     {
         if (enable)
             LOGW("JamesDspWrapper::setConvolver: Invalid or empty impulse response (ch=%d, frames=%d). Disabling convolver", irChannels, irFrames);
@@ -1266,6 +1266,17 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprog(JNI
     else
         LiveProgDisable(dsp);
     return ret > 0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setLiveprogBeforeConvolver(
+    JNIEnv *env, jobject obj, jlong self, jboolean enable)
+{
+    DECLARE_DSP_B
+    jdsp_lock(dsp);
+    dsp->liveprogBeforeConvolver = enable ? 1 : 0;
+    jdsp_unlock(dsp);
+    return true;
 }
 
 
