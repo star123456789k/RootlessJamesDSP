@@ -149,7 +149,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
     memset(_dsp, 0, sizeof(JamesDSPLib));
 
     int safeBlockSize = std::clamp<int>(initialBlockSize, 128, 16384);
-    JamesDSPGlobalMemoryAllocation();
+    JamesDSPEnsureGlobalMemoryAllocated();
     JamesDSPInit(_dsp, safeBlockSize, 48000);
 
     if(!JamesDSPGetMutexStatus(_dsp))
@@ -158,7 +158,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_alloc(JNIEnv *e
                     "Cannot run safely in multi-threaded environment.");
         JamesDSPFree(_dsp);
         free(_dsp);
-        JamesDSPGlobalMemoryDeallocation();
         delete self;
         return 2;
     }
@@ -229,7 +228,9 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
     if (auto* tape = wrapper->tape.exchange(nullptr, std::memory_order_acq_rel))
         delete tape;
 
-    JamesDSPGlobalMemoryDeallocation();
+    // Global lookup tables (including libsamplerate gbl_coeff) are initialized once
+    // per process via JamesDSPEnsureGlobalMemoryAllocated() so handle swaps in
+    // resetForPipelineStart() and offline JdspImpResToolbox resampling never see NULL tables.
 
     env->DeleteGlobalRef(wrapper->callbackInterface);
     delete wrapper;

@@ -157,9 +157,9 @@ class PreampHeadroomCalculatorTest {
         val n = 4096
         val ir = FloatArray(n)
         ir[0] = 1.0f
-        // Add single-bin sinusoid at ~18 kHz whose raw DFT bin magnitude is +9.5 dB,
-        // but carries almost no energy across a 1/12-oct auditory band.
-        val bin = (18000.0 * n / 48000.0).roundToInt()
+        // Add single-bin sinusoid at ~10 kHz (inside audible 20..16000 Hz grid) whose raw DFT
+        // bin magnitude is +9.5 dB, but carries almost no energy across a 1/12-oct auditory band.
+        val bin = (10000.0 * n / 48000.0).roundToInt()
         for (i in 0 until n) {
             ir[i] += (4.0f / n) * cos(2.0 * PI * bin * i / n).toFloat()
         }
@@ -271,5 +271,57 @@ class PreampHeadroomCalculatorTest {
         val headroom = PreampHeadroomCalculator.computePeqHeadroom(bands, sampleRate = 48000.0)
         assertEquals(4.0, headroom.peakDb, 0.1)
         assertEquals(-4.5, headroom.safePreampDb, 0.1)
+    }
+
+    @Test
+    fun `ultrasonic IR spike above 16 kHz is ignored while audible 4 kHz BRIR peak and PEQ cut cancel`() {
+        val sr = 48000.0
+        val irFrames = 2048
+        val boost4k = ParametricEqBand(4000.0, 4.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT)
+        val c = BiquadUtils.computeCoefficients(boost4k.frequency, boost4k.gain, boost4k.q, boost4k.filterType, sr)
+        val b0 = c.b0 / c.a0; val b1 = c.b1 / c.a0; val b2 = c.b2 / c.a0
+        val a1 = c.a1 / c.a0; val a2 = c.a2 / c.a0
+        val ir = FloatArray(irFrames)
+        var x1 = 0.0; var x2 = 0.0; var y1 = 0.0; var y2 = 0.0
+        for (n in 0 until irFrames) {
+            val x = if (n == 0) 1.0 else 0.0
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            ir[n] = y.toFloat()
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+        }
+        // Add a strong +10 dB resonance around 18 kHz (above audible 16 kHz ceiling)
+        val boost18k = ParametricEqBand(18000.0, 10.0, 4.0, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT)
+        val c2 = BiquadUtils.computeCoefficients(boost18k.frequency, boost18k.gain, boost18k.q, boost18k.filterType, sr)
+        val b02 = c2.b0 / c2.a0; val b12 = c2.b1 / c2.a0; val b22 = c2.b2 / c2.a0
+        val a12 = c2.a1 / c2.a0; val a22 = c2.a2 / c2.a0
+        x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0
+        for (n in 0 until irFrames) {
+            val x = ir[n].toDouble()
+            val y = b02 * x + b12 * x1 + b22 * x2 - a12 * y1 - a22 * y2
+            ir[n] = y.toFloat()
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+        }
+
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(sr)
+        assertTrue(grid.last() <= 16000.0 + 1e-6)
+        val irSpec = PreampHeadroomCalculator.computeIrSpectrumDb(
+            ir = ir,
+            irChannels = 1,
+            irFrames = irFrames,
+            sampleRate = 48000,
+            gridFreqs = grid,
+        )
+        // Only the audible +4 dB @ 4 kHz peak should govern, not the +10 dB @ 18 kHz spike
+        val irOnly = PreampHeadroomCalculator.computeCombinedHeadroom(emptyList(), irSpec, sr, irSampleRate = sr)
+        assertEquals(4.0, irOnly.peakDb, 0.3)
+        assertEquals(-4.0, irOnly.safePreampDb, 0.3)
+
+        // Cutting 3 dB @ 4 kHz via PEQ cancels it down to ~+1 dB residual peak
+        val cut3 = listOf(ParametricEqBand(4000.0, -3.0, 1.41, ParametricEqFilterType.PEAKING, ParametricEqChannel.LEFT_RIGHT))
+        val combined = PreampHeadroomCalculator.computeCombinedHeadroom(cut3, irSpec, sr, irSampleRate = sr)
+        assertEquals(1.0, combined.peakDb, 0.3)
+        assertEquals(-1.0, combined.safePreampDb, 0.3)
     }
 }

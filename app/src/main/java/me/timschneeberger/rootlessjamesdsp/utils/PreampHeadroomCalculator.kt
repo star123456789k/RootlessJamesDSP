@@ -20,7 +20,8 @@ import kotlin.math.sqrt
 object PreampHeadroomCalculator {
     const val DEFAULT_NUM_POINTS = 1024
     const val DEFAULT_MIN_FREQ = 20.0
-    const val DEFAULT_MAX_FREQ = 20000.0
+    // Audible musical spectrum upper bound (excludes ultrasonic >16 kHz IR spikes)
+    const val DEFAULT_MAX_FREQ = 16000.0
     private const val MAX_IR_ANALYZE_FRAMES = 65536
     private const val MIN_IR_FFT_SIZE = 1024
     // Half-width of 1/12-octave RMS smoothing window: 2^(1/24)

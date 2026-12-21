@@ -8,12 +8,14 @@ import androidx.core.view.isVisible
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.chip.Chip
 import com.google.android.material.slider.Slider
+import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentLiveEqBinding
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBand
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqChannel
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqFilterType
+import me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator
 import timber.log.Timber
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
@@ -43,6 +45,8 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
     private var preampDb: Double = 0.0
     // Колбэк для обновления preamp в реальном времени
     private var onPreampUpdate: ((Double) -> Unit)? = null
+    // Optional combined headroom calculator (e.g. PEQ + Squig + audible-band BRIR)
+    private var computeAutoPreamp: ((List<ParametricEqBand>) -> Double)? = null
     // Auto Preamp: автоматически вычислять preamp = -max(positive gain)
     private var autoPreampEnabled: Boolean = false
 
@@ -161,6 +165,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         val gainChangeListener = Slider.OnChangeListener { _, value, fromUser ->
             if (!fromUser || isUpdatingSliders || selectedIndex < 0) return@OnChangeListener
             val band = bands[selectedIndex]
+            if (isCutoffFilter(band.filterType)) return@OnChangeListener
             Timber.d("LiveEQ gainSlider: ${value} dB")
             bands[selectedIndex] = ParametricEqBand(band.frequency, value.toDouble(), band.q, band.filterType, band.channel, band.uuid)
             // Синхронизация поля ввода
@@ -261,6 +266,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                 val db = binding.gainInput.text?.toString()?.toDoubleOrNull()
                 if (db != null && db in -30.0..30.0 && selectedIndex >= 0) {
                     val band = bands[selectedIndex]
+                    if (isCutoffFilter(band.filterType)) return@setOnEditorActionListener true
                     bands[selectedIndex] = ParametricEqBand(band.frequency, db, band.q, band.filterType, band.channel, band.uuid)
                     isUpdatingSliders = true
                     binding.gainSlider.value = db.toFloat()
@@ -486,13 +492,14 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         val band = bands[index]
 
         isUpdatingSliders = true
+        val isCutoff = isCutoffFilter(band.filterType)
         binding.freqSlider.value = freqToSlider(band.frequency)
-        binding.gainSlider.value = band.gain.toFloat().coerceIn(-30f, 30f)
+        binding.gainSlider.value = if (isCutoff) 0f else band.gain.toFloat().coerceIn(-30f, 30f)
         binding.qSlider.value = qToSlider(band.q)
         // Синхронизация полей точного ввода
         isUpdatingInputs = true
         binding.freqInput.setText(band.frequency.roundToInt().toString())
-        binding.gainInput.setText(df.format(band.gain))
+        binding.gainInput.setText(if (isCutoff) "${band.gain.roundToInt()} dB/oct" else df.format(band.gain))
         binding.qInput.setText(df.format(band.q))
         binding.preampInput.setText(df.format(preampDb))
         isUpdatingInputs = false
@@ -521,12 +528,19 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
         updateButtonStates()
     }
 
+    private fun isCutoffFilter(filterType: ParametricEqFilterType): Boolean =
+        filterType == ParametricEqFilterType.LOW_PASS || filterType == ParametricEqFilterType.HIGH_PASS
+
     private fun updateControlsForFilterType(filterType: ParametricEqFilterType) {
         val showFreqQ = !filterType.isFlatGain
+        val isCutoff = isCutoffFilter(filterType)
         binding.freqSlider.isEnabled = showFreqQ
         binding.freqInput.isEnabled = showFreqQ
         binding.qSlider.isEnabled = showFreqQ
         binding.qInput.isEnabled = showFreqQ
+        // Low-pass / high-pass store slope (12..96 dB/oct) in band.gain; keep gain slider disabled so it cannot corrupt slope.
+        binding.gainSlider.isEnabled = !isCutoff
+        binding.gainInput.isEnabled = !isCutoff
     }
 
     /** Обновляет канал выбранной полосы и применяет изменения в реальном времени */
@@ -544,15 +558,47 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
     /** Обновляет тип фильтра выбранной полосы и применяет изменения в реальном времени */
     private fun updateFilterType(filterType: ParametricEqFilterType) {
         val band = bands[selectedIndex]
-        Timber.d("LiveEQ filterType: ${band.filterType} → $filterType")
-        bands[selectedIndex] = ParametricEqBand(band.frequency, band.gain, band.q, filterType, band.channel, band.uuid)
+        val wasCutoff = isCutoffFilter(band.filterType)
+        val isCutoff = isCutoffFilter(filterType)
+        val newGain = when {
+            isCutoff && !wasCutoff -> 48.0
+            !isCutoff && wasCutoff -> 0.0
+            else -> band.gain
+        }
+        Timber.d("LiveEQ filterType: ${band.filterType} → $filterType (gain ${band.gain} → $newGain)")
+        bands[selectedIndex] = ParametricEqBand(band.frequency, newGain, band.q, filterType, band.channel, band.uuid)
+        isUpdatingSliders = true
+        binding.gainSlider.value = if (isCutoff) 0f else newGain.toFloat().coerceIn(-30f, 30f)
+        isUpdatingSliders = false
+        isUpdatingInputs = true
+        binding.gainInput.setText(if (isCutoff) "${newGain.roundToInt()} dB/oct" else df.format(newGain))
+        isUpdatingInputs = false
         updateControlsForFilterType(filterType)
         refreshChipLabel(selectedIndex)
-        onLiveUpdate?.invoke(bands)
-        onCorrectedUpdate?.invoke(bands, preampDb)
+        if (autoPreampEnabled) {
+            applyAutoPreamp()
+        } else {
+            onLiveUpdate?.invoke(bands)
+            onCorrectedUpdate?.invoke(bands, preampDb)
+            binding.liveEqSurface.setBands(bands, preampDb)
+            applyOverlays()
+        }
+        commitChanges()
+    }
+
+    /** Syncs displayed preamp when [UnifiedPreampManager] adjusts it outside the sheet. */
+    fun updatePreampFromExternal(newPreampDb: Double) {
+        if (!isAdded || view == null || !::binding.isInitialized) return
+        if (!newPreampDb.isFinite()) return
+        preampDb = newPreampDb
+        isUpdatingSliders = true
+        binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 15f)
+        isUpdatingSliders = false
+        isUpdatingInputs = true
+        binding.preampInput.setText(df.format(preampDb))
+        isUpdatingInputs = false
         binding.liveEqSurface.setBands(bands, preampDb)
         applyOverlays()
-        commitChanges()
     }
 
     // ── Публичный API ────────────────────────────────────────────────────────
@@ -652,32 +698,17 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
      * Обновляет preampDb, слайдер, колбэки и график.
      */
     private fun applyAutoPreamp() {
-        val margin = me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.SAFETY_MARGIN_DB
-        val newPreamp = if (bands.isEmpty()) {
-            val ctx = context
-            val convEnabled = ctx != null &&
-                me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
-                    .getPreferences(ctx, me.timschneeberger.rootlessjamesdsp.utils.Constants.PREF_CONVOLVER)
-                    .getBoolean(ctx.getString(R.string.key_convolver_enable), false)
-            if (convEnabled) {
-                me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.computeSafePreampDb(0.0, margin)
-            } else {
-                0.0
-            }
-        } else {
-            val calculator = me.timschneeberger.rootlessjamesdsp.utils.ParametricEqResponseCalculator()
-            val filterResponse = calculator.compute(bands.toList(), 0.0)
-            val maxPeak = maxOf(
-                filterResponse.leftResponseDb.maxOrNull() ?: 0.0,
-                filterResponse.rightResponseDb.maxOrNull() ?: 0.0
-            )
-            me.timschneeberger.rootlessjamesdsp.utils.PreampHeadroomCalculator.computeSafePreampDb(
-                peakDb = maxPeak,
-                safetyMarginDb = margin,
-            )
-        }
+        val engineRate = (context?.applicationContext as? MainApplication)?.engineSampleRate?.toDouble()
+        val effectiveRate = if (engineRate != null && engineRate.isFinite() && engineRate > 0.0) engineRate else 48000.0
+        val newPreamp = computeAutoPreamp?.invoke(bands.toList())
+            ?: PreampHeadroomCalculator.computeCombinedHeadroom(
+                peqBands = bands.toList(),
+                irSpectrum = null,
+                sampleRate = effectiveRate,
+                safetyMarginDb = 0.0,
+            ).safePreampDb
         preampDb = newPreamp
-        Timber.d("LiveEQ autoPreamp computed: $preampDb dB (from real cascaded response peak + safety margin)")
+        Timber.d("LiveEQ autoPreamp computed: $preampDb dB (audible band 20 Hz - 16 kHz)")
         // Обновляем слайдер (без триггера слушателя)
         isUpdatingSliders = true
         binding.preampSlider.value = preampDb.toFloat().coerceIn(-30f, 15f)
@@ -739,6 +770,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
             overlayTargetFreqs: FloatArray? = null,
             overlayTargetSpl: FloatArray? = null,
             onCorrectedUpdate: ((ParametricEqBandList, Double) -> Unit)? = null,
+            computeAutoPreamp: ((List<ParametricEqBand>) -> Double)? = null,
         ): LiveEqBottomSheet {
             return LiveEqBottomSheet().apply {
                 this.source = bands
@@ -753,6 +785,7 @@ class LiveEqBottomSheet : BottomSheetDialogFragment() {
                 this.overlayTargetFreqs = overlayTargetFreqs
                 this.overlayTargetSpl = overlayTargetSpl
                 this.onCorrectedUpdate = onCorrectedUpdate
+                this.computeAutoPreamp = computeAutoPreamp
             }
         }
     }

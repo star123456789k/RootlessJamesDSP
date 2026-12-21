@@ -372,6 +372,8 @@ __attribute__((destructor)) static void destruction(void)
 	freeIerper(&pch2);
     freeIerper(&pch3);
 }
+extern void JamesDSPEnsureGlobalMemoryAllocated(void);
+
 long JamesDSPOfflineResampling(float const *in, float *out, size_t lenIn, size_t lenOut, int channels, double src_ratio, int resampleQuality)
 {
 	if (!in || !out || lenIn == 0 || lenOut == 0 || channels <= 0)
@@ -381,6 +383,7 @@ long JamesDSPOfflineResampling(float const *in, float *out, size_t lenIn, size_t
 		memcpy(out, in, (size_t)channels * sizeof(float));
 		return 1;
 	}
+	JamesDSPEnsureGlobalMemoryAllocated();
 	SRC_DATA src_data;
 	memset(&src_data, 0, sizeof(src_data));
 	src_data.data_in = in;

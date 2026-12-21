@@ -154,7 +154,6 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             cache.select(Constants.PREF_PEQ)
             val peqEnabled = cache.get(R.string.key_peq_enable, false)
             val peqBandsStr = cache.get(R.string.key_peq_bands, Constants.DEFAULT_PEQ)
-            val peqPreamp = cache.get(R.string.key_peq_preamp, 0f)
 
             cache.select(Constants.PREF_DYNAMICEQ)
             val dynEqEnabled = cache.get(R.string.key_dynamiceq_enable, false)
@@ -166,7 +165,6 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
             cache.select(Constants.PREF_SQUIG)
             val squigEnabled = cache.get(R.string.key_squig_peq_enable, false)
             val squigBandsStr = cache.get(R.string.key_squig_peq_bands, Constants.DEFAULT_PEQ)
-            val squigPreamp = cache.get(R.string.key_squig_peq_preamp, 0f)
 
             cache.select(Constants.PREF_REVERB)
             val reverbEnabled = cache.get(R.string.key_reverb_enable, false)
@@ -744,6 +742,9 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
         }
 
         val applied = setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
+        if (applied) {
+            UnifiedPreampManager.updateIrSpectrum(context, imp, info[0], info[1], targetSampleRate)
+        }
         lastConvolverSourceKey = if (applied) sourceKey else null
         return applied
     }
