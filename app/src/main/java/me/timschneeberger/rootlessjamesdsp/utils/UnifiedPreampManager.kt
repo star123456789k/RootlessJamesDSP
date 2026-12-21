@@ -38,10 +38,20 @@ object UnifiedPreampManager {
     const val KEY_SAFE_BASELINE = "preamp_safe_baseline"
     const val KEY_PEAK_DB = "preamp_peak_db"
     private const val KEY_MIGRATED = "preamp_migrated_v2"
-    private const val IR_CACHE_FILENAME = "preamp_ir_spectrum_v3.bin"
+    private const val IR_CACHE_FILENAME = "preamp_ir_spectrum_v4.bin"
+    private const val LEGACY_IR_CACHE_V3_FILENAME = "preamp_ir_spectrum_v3.bin"
     private const val LEGACY_IR_CACHE_FILENAME = "preamp_ir_spectrum_v2.bin"
     private const val IR_CACHE_MAGIC = 0x4A445350
-    private const val IR_CACHE_VERSION = 3
+    private const val IR_CACHE_VERSION = 4
+    private const val PREF_IR_LOUDNESS_CACHE = "ir_loudness_cache"
+    private const val MAX_LOUDNESS_CACHE_ENTRIES = 64
+
+    sealed class IrLoudnessState {
+        data object NoFile : IrLoudnessState()
+        data object Analyzing : IrLoudnessState()
+        data object Failed : IrLoudnessState()
+        data class Ready(val loudnessDb: Float) : IrLoudnessState()
+    }
 
     private data class ResolvedConvolverConfig(
         val fullPath: String,
@@ -50,14 +60,23 @@ object UnifiedPreampManager {
         val fingerprint: String,
     )
 
+    private data class BgLoadRequest(
+        val config: ResolvedConvolverConfig,
+        val sampleRateInt: Int,
+        val force: Boolean,
+    )
+
     private val bgComputeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val inFlightFingerprint = AtomicReference<String?>(null)
 
     @Volatile
-    private var desiredBgRequest: Pair<ResolvedConvolverConfig, Int>? = null
+    private var desiredBgRequest: BgLoadRequest? = null
 
     @Volatile
     private var cachedIrSpectrum: Pair<DoubleArray, DoubleArray>? = null
+
+    @Volatile
+    private var cachedIrLoudnessDb: Float? = null
 
     @Volatile
     private var cachedIrSampleRate: Int = 0
@@ -148,7 +167,7 @@ object UnifiedPreampManager {
         }
         val file = File(fullPath)
         if (fullPath.isBlank() || !file.isFile) return null
-        val fingerprint = "v3|${file.absolutePath}|${file.lastModified()}|${file.length()}|$convMode|$advImp|$sampleRateInt"
+        val fingerprint = "v4|${file.absolutePath}|${file.lastModified()}|${file.length()}|$convMode|$advImp|$sampleRateInt"
         return ResolvedConvolverConfig(fullPath, convMode, advImp, fingerprint)
     }
 
@@ -167,9 +186,37 @@ object UnifiedPreampManager {
         return advSetting
     }
 
+    private fun loudnessCachePrefs(context: Context) =
+        context.getSharedPreferences(PREF_IR_LOUDNESS_CACHE, Context.MODE_PRIVATE)
+
+    private fun saveLoudnessForFingerprint(context: Context, fingerprint: String, loudnessDb: Float) {
+        if (fingerprint.isEmpty() || !loudnessDb.isFinite()) return
+        runCatching {
+            val prefs = loudnessCachePrefs(context)
+            val editor = prefs.edit()
+            if (!prefs.contains(fingerprint) && prefs.all.size >= MAX_LOUDNESS_CACHE_ENTRIES) {
+                editor.clear()
+            }
+            editor.putFloat(fingerprint, loudnessDb).apply()
+        }.onFailure {
+            Timber.w(it, "Failed to persist IR loudness cache")
+        }
+    }
+
+    private fun getSavedLoudnessForFingerprint(context: Context, fingerprint: String): Float? {
+        if (fingerprint.isEmpty()) return null
+        return runCatching {
+            val prefs = loudnessCachePrefs(context)
+            if (!prefs.contains(fingerprint)) return@runCatching null
+            val value = prefs.getFloat(fingerprint, Float.NaN)
+            if (value.isFinite()) value else null
+        }.getOrNull()
+    }
+
     private fun writeDiskCache(
         context: Context,
         spectrum: Pair<DoubleArray, DoubleArray>,
+        loudnessDb: Double,
         sampleRate: Int,
         fingerprint: String,
     ) {
@@ -182,6 +229,7 @@ object UnifiedPreampManager {
                 out.writeInt(sampleRate)
                 out.writeUTF(fingerprint)
                 out.writeInt(spectrum.first.size)
+                out.writeDouble(loudnessDb)
                 for (v in spectrum.first) out.writeDouble(v)
                 for (v in spectrum.second) out.writeDouble(v)
             }
@@ -189,6 +237,7 @@ object UnifiedPreampManager {
                 tmpFile.copyTo(cacheFile, overwrite = true)
                 tmpFile.delete()
             }
+            runCatching { File(context.cacheDir, LEGACY_IR_CACHE_V3_FILENAME).delete() }
             runCatching { File(context.cacheDir, LEGACY_IR_CACHE_FILENAME).delete() }
         }.onFailure {
             Timber.w(it, "Failed to persist IR spectrum cache")
@@ -217,10 +266,12 @@ object UnifiedPreampManager {
                 ) {
                     return@runCatching null
                 }
+                val loudnessDb = input.readDouble()
                 val left = DoubleArray(size) { input.readDouble() }
                 val right = DoubleArray(size) { input.readDouble() }
                 val pair = left to right
                 cachedIrSpectrum = pair
+                cachedIrLoudnessDb = if (loudnessDb.isFinite()) loudnessDb.toFloat() else null
                 cachedIrSampleRate = sr
                 cachedIrFingerprint = fp
                 pair
@@ -228,12 +279,62 @@ object UnifiedPreampManager {
         }.getOrNull()
     }
 
+    fun getIrLoudnessState(context: Context, sampleRate: Int = 0): IrLoudnessState {
+        val srInt = resolveEffectiveSampleRate(context, sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
+        val config = resolveConvolverConfig(context, srInt) ?: return IrLoudnessState.NoFile
+        val memLoudness = cachedIrLoudnessDb
+        if (cachedIrFingerprint == config.fingerprint && memLoudness != null) {
+            return IrLoudnessState.Ready(memLoudness)
+        }
+        val saved = getSavedLoudnessForFingerprint(context, config.fingerprint)
+        if (saved != null) {
+            return IrLoudnessState.Ready(saved)
+        }
+        if (inFlightFingerprint.get() == config.fingerprint) {
+            return IrLoudnessState.Analyzing
+        }
+        if (failedIrFingerprint == config.fingerprint) {
+            return IrLoudnessState.Failed
+        }
+        return requestConvolverAnalysis(context, srInt, force = false)
+    }
+
+    fun requestConvolverAnalysis(
+        context: Context,
+        sampleRate: Int = 0,
+        force: Boolean = false,
+    ): IrLoudnessState {
+        val srInt = resolveEffectiveSampleRate(context, sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
+        val config = resolveConvolverConfig(context, srInt) ?: return IrLoudnessState.NoFile
+        if (!force) {
+            val memLoudness = cachedIrLoudnessDb
+            if (cachedIrFingerprint == config.fingerprint && memLoudness != null) {
+                return IrLoudnessState.Ready(memLoudness)
+            }
+            val saved = getSavedLoudnessForFingerprint(context, config.fingerprint)
+            if (saved != null) {
+                return IrLoudnessState.Ready(saved)
+            }
+        } else {
+            if (failedIrFingerprint == config.fingerprint) {
+                failedIrFingerprint = null
+            }
+            if (cachedIrFingerprint == config.fingerprint) {
+                cachedIrLoudnessDb = null
+            }
+            runCatching { loudnessCachePrefs(context).edit().remove(config.fingerprint).apply() }
+        }
+        scheduleBackgroundIrLoad(context.applicationContext, config, srInt, force = force)
+        return IrLoudnessState.Analyzing
+    }
+
     private fun scheduleBackgroundIrLoad(
         appContext: Context,
         config: ResolvedConvolverConfig,
         sampleRateInt: Int,
+        force: Boolean = false,
     ) {
-        desiredBgRequest = config to sampleRateInt
+        desiredBgRequest = BgLoadRequest(config, sampleRateInt, force)
         if (!inFlightFingerprint.compareAndSet(null, config.fingerprint)) {
             return
         }
@@ -248,23 +349,34 @@ object UnifiedPreampManager {
                     config.convMode,
                     advSetting,
                 )
+                val convPrefs = PreferenceCache.getPreferences(appContext, Constants.PREF_CONVOLVER)
+                val convolverEnabled = convPrefs.getBoolean(appContext.getString(R.string.key_convolver_enable), false)
                 if (imp != null && info[1] > 0 && (info[0] == 1 || info[0] == 2 || info[0] == 4 || info[0] == 8)) {
                     failedIrFingerprint = null
                     updateIrSpectrum(appContext, imp, info[0], info[1], sampleRateInt, config.fingerprint)
-                    recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                    if (convolverEnabled) {
+                        recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                    }
                 } else {
                     failedIrFingerprint = config.fingerprint
-                    recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                    appContext.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
+                    if (convolverEnabled) {
+                        recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                    }
                 }
             } catch (ex: Exception) {
                 failedIrFingerprint = config.fingerprint
                 Timber.w(ex, "Background IR spectrum load failed")
-                recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                appContext.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
+                val convPrefs = PreferenceCache.getPreferences(appContext, Constants.PREF_CONVOLVER)
+                if (convPrefs.getBoolean(appContext.getString(R.string.key_convolver_enable), false)) {
+                    recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
+                }
             } finally {
                 val next = desiredBgRequest
                 inFlightFingerprint.set(null)
-                if (next != null && next.first.fingerprint != config.fingerprint) {
-                    scheduleBackgroundIrLoad(appContext, next.first, next.second)
+                if (next != null && (next.config.fingerprint != config.fingerprint || (next.force && !force))) {
+                    scheduleBackgroundIrLoad(appContext, next.config, next.sampleRateInt, force = next.force)
                 }
             }
         }
@@ -283,29 +395,36 @@ object UnifiedPreampManager {
             return
         }
         val grid = PreampHeadroomCalculator.buildFrequencyGrid(sampleRate.toDouble())
-        val spectrum = PreampHeadroomCalculator.computeIrSpectrumDb(
+        val analysis = PreampHeadroomCalculator.computeIrAnalysis(
             ir = ir,
             irChannels = irChannels,
             irFrames = irFrames,
             sampleRate = sampleRate,
             gridFreqs = grid,
         )
+        val spectrum = analysis.spectrumLeftDb to analysis.spectrumRightDb
+        val loudnessFloat = analysis.loudnessDb.toFloat()
         val effectiveFingerprint = fingerprint ?: resolveConvolverConfig(context, sampleRate)?.fingerprint.orEmpty()
         cachedIrSpectrum = spectrum
+        cachedIrLoudnessDb = if (loudnessFloat.isFinite()) loudnessFloat else 0f
         cachedIrSampleRate = sampleRate
         cachedIrFingerprint = effectiveFingerprint
         failedIrFingerprint = null
         if (effectiveFingerprint.isNotEmpty()) {
-            writeDiskCache(context, spectrum, sampleRate, effectiveFingerprint)
+            writeDiskCache(context, spectrum, analysis.loudnessDb, sampleRate, effectiveFingerprint)
+            saveLoudnessForFingerprint(context, effectiveFingerprint, loudnessFloat)
         }
+        context.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
     }
 
     fun clearIrSpectrum(context: Context? = null) {
         cachedIrSpectrum = null
+        cachedIrLoudnessDb = null
         cachedIrSampleRate = 0
         cachedIrFingerprint = null
         context?.let { ctx ->
             runCatching { File(ctx.cacheDir, IR_CACHE_FILENAME).delete() }
+            runCatching { File(ctx.cacheDir, LEGACY_IR_CACHE_V3_FILENAME).delete() }
             runCatching { File(ctx.cacheDir, LEGACY_IR_CACHE_FILENAME).delete() }
         }
     }
@@ -433,27 +552,17 @@ object UnifiedPreampManager {
             .putFloat(KEY_PEAK_DB, peakDb)
             .apply()
 
-        val shouldAutoApply = forceAutoApply ||
-            if (!hasBaseline) {
-                currentPreamp == 0f || newBaseline < currentPreamp - 0.05f
-            } else {
-                // Auto-apply if the user was tracking the previous baseline, OR if the new
-                // baseline became stricter than both the previous baseline and current preamp.
-                // Never raise a manually lowered (safer) preamp.
-                val trackingPrevBaseline = abs(currentPreamp - prevBaseline) < 0.05f &&
-                    abs(newBaseline - prevBaseline) >= 0.05f
-                val becameStricterThanCurrent = newBaseline < prevBaseline - 0.05f &&
-                    newBaseline < currentPreamp - 0.05f
-                trackingPrevBaseline || becameStricterThanCurrent
-            }
-
-        val effectivePreamp = if (shouldAutoApply) {
-            outputPrefs.edit().putFloat(postGainKey, newBaseline).apply()
+        val effectivePreamp = PreampHeadroomCalculator.resolveAutoPreampDb(
+            currentPreampDb = currentPreamp,
+            prevBaselineDb = prevBaseline,
+            hasPrevBaseline = hasBaseline,
+            newBaselineDb = newBaseline,
+            forceAutoApply = forceAutoApply,
+        )
+        if (abs(effectivePreamp - currentPreamp) >= 0.05f) {
+            outputPrefs.edit().putFloat(postGainKey, effectivePreamp).apply()
             val peqPrefs = PreferenceCache.getPreferences(context, Constants.PREF_PEQ)
-            peqPrefs.edit().putFloat(context.getString(R.string.key_peq_preamp), newBaseline).apply()
-            newBaseline
-        } else {
-            currentPreamp
+            peqPrefs.edit().putFloat(context.getString(R.string.key_peq_preamp), effectivePreamp).apply()
         }
 
         if (broadcast) {

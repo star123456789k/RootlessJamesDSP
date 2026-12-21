@@ -36,6 +36,47 @@ object PreampHeadroomCalculator {
         val safePreampDb: Double,
     )
 
+    data class IrAnalysis(
+        val spectrumLeftDb: DoubleArray,
+        val spectrumRightDb: DoubleArray,
+        val loudnessDb: Double,
+    )
+
+    /**
+     * Determines the effective preamp (dB) after a safe baseline recalculation.
+     * Never raises a preamp that is already at or below [newBaselineDb].
+     * Only lowers automatically when [forceAutoApply] is true, or when the new
+     * baseline becomes stricter than both the previous baseline and [currentPreampDb].
+     */
+    fun resolveAutoPreampDb(
+        currentPreampDb: Float,
+        prevBaselineDb: Float,
+        hasPrevBaseline: Boolean,
+        newBaselineDb: Float,
+        forceAutoApply: Boolean = false,
+    ): Float {
+        if (forceAutoApply) return newBaselineDb
+        val shouldLower = if (!hasPrevBaseline) {
+            newBaselineDb < currentPreampDb - 0.05f
+        } else {
+            newBaselineDb < prevBaselineDb - 0.05f && newBaselineDb < currentPreampDb - 0.05f
+        }
+        return if (shouldLower) newBaselineDb else currentPreampDb
+    }
+
+    private fun aWeightingPower(freqHz: Double): Double {
+        val f2 = freqHz * freqHz
+        val num = 148693636.0 * f2 * f2 // 12194^2 * f^4
+        val d1 = f2 + 424.36            // f^2 + 20.6^2
+        val d2 = f2 + 11599.29          // f^2 + 107.7^2
+        val d3 = f2 + 544496.41         // f^2 + 737.9^2
+        val d4 = f2 + 148693636.0       // f^2 + 12194^2
+        val den = d1 * sqrt(d2 * d3) * d4
+        if (den <= 0.0 || !den.isFinite()) return 0.0
+        val ra = num / den
+        return ra * ra
+    }
+
     fun buildFrequencyGrid(
         sampleRate: Double,
         numPoints: Int = DEFAULT_NUM_POINTS,
@@ -61,22 +102,28 @@ object PreampHeadroomCalculator {
     }
 
     /**
-     * Computes L/R IR magnitude response in dB on [gridFreqs] using power-of-two FFT,
-     * practical complex stereo envelope for 4-channel true-stereo and 8-channel dual-bus
-     * PAE IRs, and 1/12-octave RMS smoothing across FFT bins.
+     * Computes L/R IR magnitude response in dB on [gridFreqs] AND the perceived
+     * IEC 61672 A-weighted pink-noise loudness shift (dB) across the audible band
+     * (20 Hz – 16 kHz) in a single FFT pass.
      */
-    fun computeIrSpectrumDb(
+    fun computeIrAnalysis(
         ir: FloatArray,
         irChannels: Int,
         irFrames: Int,
         sampleRate: Int,
         gridFreqs: DoubleArray,
-    ): Pair<DoubleArray, DoubleArray> {
+    ): IrAnalysis {
         val zeroL = DoubleArray(gridFreqs.size)
         val zeroR = DoubleArray(gridFreqs.size)
-        if (irFrames <= 0 || sampleRate <= 0 || gridFreqs.isEmpty()) return zeroL to zeroR
-        if (irChannels != 1 && irChannels != 2 && irChannels != 4 && irChannels != 8) return zeroL to zeroR
-        if (ir.size < irFrames.toLong() * irChannels.toLong()) return zeroL to zeroR
+        if (irFrames <= 0 || sampleRate <= 0 || gridFreqs.isEmpty()) {
+            return IrAnalysis(zeroL, zeroR, 0.0)
+        }
+        if (irChannels != 1 && irChannels != 2 && irChannels != 4 && irChannels != 8) {
+            return IrAnalysis(zeroL, zeroR, 0.0)
+        }
+        if (ir.size < irFrames.toLong() * irChannels.toLong()) {
+            return IrAnalysis(zeroL, zeroR, 0.0)
+        }
 
         val analyzeFrames = minOf(irFrames, MAX_IR_ANALYZE_FRAMES)
         val fftSize = nextPowerOfTwo(maxOf(analyzeFrames, MIN_IR_FFT_SIZE)).coerceAtMost(MAX_IR_ANALYZE_FRAMES)
@@ -105,14 +152,26 @@ object PreampHeadroomCalculator {
 
         val binMagL = DoubleArray(bins)
         val binMagR = DoubleArray(bins)
+        val loudnessMaxFreq = minOf(DEFAULT_MAX_FREQ, sampleRate * 0.5 * 0.98)
+        var weightedPower = 0.0
+        var weightSum = 0.0
         when (irChannels) {
             1 -> {
                 val re0 = chRe[0]
                 val im0 = chIm[0]
                 for (k in 0 until bins) {
-                    val mag = hypot(re0[k], im0[k])
+                    val r0 = re0[k]; val i0 = im0[k]
+                    val mag = hypot(r0, i0)
                     binMagL[k] = mag
                     binMagR[k] = mag
+                    if (k > 0) {
+                        val f = k * sampleRate / fftSize.toDouble()
+                        if (f in DEFAULT_MIN_FREQ..loudnessMaxFreq) {
+                            val w = aWeightingPower(f) / f
+                            weightedPower += w * (r0 * r0 + i0 * i0)
+                            weightSum += w
+                        }
+                    }
                 }
             }
             2 -> {
@@ -121,8 +180,19 @@ object PreampHeadroomCalculator {
                 val re1 = chRe[1]
                 val im1 = chIm[1]
                 for (k in 0 until bins) {
-                    binMagL[k] = hypot(re0[k], im0[k])
-                    binMagR[k] = hypot(re1[k], im1[k])
+                    val r0 = re0[k]; val i0 = im0[k]
+                    val r1 = re1[k]; val i1 = im1[k]
+                    binMagL[k] = hypot(r0, i0)
+                    binMagR[k] = hypot(r1, i1)
+                    if (k > 0) {
+                        val f = k * sampleRate / fftSize.toDouble()
+                        if (f in DEFAULT_MIN_FREQ..loudnessMaxFreq) {
+                            val w = aWeightingPower(f) / f
+                            val pAvg = 0.5 * ((r0 * r0 + i0 * i0) + (r1 * r1 + i1 * i1))
+                            weightedPower += w * pAvg
+                            weightSum += w
+                        }
+                    }
                 }
             }
             4 -> {
@@ -133,8 +203,28 @@ object PreampHeadroomCalculator {
                 val re2 = chRe[2]; val im2 = chIm[2]
                 val re3 = chRe[3]; val im3 = chIm[3]
                 for (k in 0 until bins) {
-                    binMagL[k] = practicalStereoEnvelope(re0[k], im0[k], re2[k], im2[k])
-                    binMagR[k] = practicalStereoEnvelope(re1[k], im1[k], re3[k], im3[k])
+                    val r0 = re0[k]; val i0 = im0[k]
+                    val r1 = re1[k]; val i1 = im1[k]
+                    val r2 = re2[k]; val i2 = im2[k]
+                    val r3 = re3[k]; val i3 = im3[k]
+                    binMagL[k] = practicalStereoEnvelope(r0, i0, r2, i2)
+                    binMagR[k] = practicalStereoEnvelope(r1, i1, r3, i3)
+                    if (k > 0) {
+                        val f = k * sampleRate / fftSize.toDouble()
+                        if (f in DEFAULT_MIN_FREQ..loudnessMaxFreq) {
+                            val w = aWeightingPower(f) / f
+                            val pUncorrL = (r0 * r0 + i0 * i0) + (r2 * r2 + i2 * i2)
+                            val sumRL = r0 + r2; val sumIL = i0 + i2
+                            val pMonoL = sumRL * sumRL + sumIL * sumIL
+                            val pUncorrR = (r1 * r1 + i1 * i1) + (r3 * r3 + i3 * i3)
+                            val sumRR = r1 + r3; val sumIR = i1 + i3
+                            val pMonoR = sumRR * sumRR + sumIR * sumIR
+                            // 50/50 mono + uncorrelated stereo music correlation (rho = 0.5)
+                            val pAvg = 0.25 * (pMonoL + pUncorrL + pMonoR + pUncorrR)
+                            weightedPower += w * pAvg
+                            weightSum += w
+                        }
+                    }
                 }
             }
             else -> {
@@ -149,21 +239,36 @@ object PreampHeadroomCalculator {
                 val aRe2 = chRe[6]; val aIm2 = chIm[6]
                 val aRe3 = chRe[7]; val aIm3 = chIm[7]
                 for (k in 0 until bins) {
+                    val r0 = pRe0[k] + aRe0[k]; val i0 = pIm0[k] + aIm0[k]
+                    val r1 = pRe1[k] + aRe1[k]; val i1 = pIm1[k] + aIm1[k]
+                    val r2 = pRe2[k] + aRe2[k]; val i2 = pIm2[k] + aIm2[k]
+                    val r3 = pRe3[k] + aRe3[k]; val i3 = pIm3[k] + aIm3[k]
+
                     val envPL = practicalStereoEnvelope(pRe0[k], pIm0[k], pRe2[k], pIm2[k])
                     val envAL = practicalStereoEnvelope(aRe0[k], aIm0[k], aRe2[k], aIm2[k])
-                    val envSumL = practicalStereoEnvelope(
-                        pRe0[k] + aRe0[k], pIm0[k] + aIm0[k],
-                        pRe2[k] + aRe2[k], pIm2[k] + aIm2[k],
-                    )
+                    val envSumL = practicalStereoEnvelope(r0, i0, r2, i2)
                     binMagL[k] = maxOf(envSumL, maxOf(envPL, envAL))
 
                     val envPR = practicalStereoEnvelope(pRe1[k], pIm1[k], pRe3[k], pIm3[k])
                     val envAR = practicalStereoEnvelope(aRe1[k], aIm1[k], aRe3[k], aIm3[k])
-                    val envSumR = practicalStereoEnvelope(
-                        pRe1[k] + aRe1[k], pIm1[k] + aIm1[k],
-                        pRe3[k] + aRe3[k], pIm3[k] + aIm3[k],
-                    )
+                    val envSumR = practicalStereoEnvelope(r1, i1, r3, i3)
                     binMagR[k] = maxOf(envSumR, maxOf(envPR, envAR))
+
+                    if (k > 0) {
+                        val f = k * sampleRate / fftSize.toDouble()
+                        if (f in DEFAULT_MIN_FREQ..loudnessMaxFreq) {
+                            val w = aWeightingPower(f) / f
+                            val pUncorrL = (r0 * r0 + i0 * i0) + (r2 * r2 + i2 * i2)
+                            val sumRL = r0 + r2; val sumIL = i0 + i2
+                            val pMonoL = sumRL * sumRL + sumIL * sumIL
+                            val pUncorrR = (r1 * r1 + i1 * i1) + (r3 * r3 + i3 * i3)
+                            val sumRR = r1 + r3; val sumIR = i1 + i3
+                            val pMonoR = sumRR * sumRR + sumIR * sumIR
+                            val pAvg = 0.25 * (pMonoL + pUncorrL + pMonoR + pUncorrR)
+                            weightedPower += w * pAvg
+                            weightSum += w
+                        }
+                    }
                 }
             }
         }
@@ -190,7 +295,48 @@ object PreampHeadroomCalculator {
             zeroL[i] = 20.0 * log10(maxOf(rmsL, 1e-12))
             zeroR[i] = 20.0 * log10(maxOf(rmsR, 1e-12))
         }
-        return zeroL to zeroR
+        val rawLoudnessDb = if (weightSum > 0.0) {
+            10.0 * log10(maxOf(weightedPower / weightSum, 1e-12))
+        } else {
+            0.0
+        }
+        val loudnessDb = if (rawLoudnessDb.isFinite()) rawLoudnessDb else 0.0
+        return IrAnalysis(zeroL, zeroR, loudnessDb)
+    }
+
+    /**
+     * Computes L/R IR magnitude response in dB on [gridFreqs] using power-of-two FFT,
+     * practical complex stereo envelope for 4-channel true-stereo and 8-channel dual-bus
+     * PAE IRs, and 1/12-octave RMS smoothing across FFT bins.
+     */
+    fun computeIrSpectrumDb(
+        ir: FloatArray,
+        irChannels: Int,
+        irFrames: Int,
+        sampleRate: Int,
+        gridFreqs: DoubleArray,
+    ): Pair<DoubleArray, DoubleArray> {
+        val analysis = computeIrAnalysis(ir, irChannels, irFrames, sampleRate, gridFreqs)
+        return analysis.spectrumLeftDb to analysis.spectrumRightDb
+    }
+
+    /**
+     * Computes perceived IEC 61672 A-weighted pink-noise loudness shift (dB) of an IR
+     * across the audible band (20 Hz – 16 kHz).
+     */
+    fun computeIrLoudnessDb(
+        ir: FloatArray,
+        irChannels: Int,
+        irFrames: Int,
+        sampleRate: Int,
+    ): Double {
+        return computeIrAnalysis(
+            ir = ir,
+            irChannels = irChannels,
+            irFrames = irFrames,
+            sampleRate = sampleRate,
+            gridFreqs = buildFrequencyGrid(sampleRate.toDouble()),
+        ).loudnessDb
     }
 
     fun computePeqResponseDb(

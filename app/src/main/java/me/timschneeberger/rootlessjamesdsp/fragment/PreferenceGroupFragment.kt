@@ -38,6 +38,7 @@ import me.timschneeberger.rootlessjamesdsp.preference.SwitchPreferenceGroup
 import me.timschneeberger.rootlessjamesdsp.utils.AudioSampleRateDetector
 import me.timschneeberger.rootlessjamesdsp.utils.ConvolverSampleRateFiles
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
+import me.timschneeberger.rootlessjamesdsp.utils.UnifiedPreampManager
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.unregisterLocalReceiver
@@ -124,6 +125,10 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                         .roundToInt()
                     convolverStatusUpdater?.invoke()
                 }
+                Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED,
+                Constants.ACTION_PREAMP_UPDATED -> {
+                    convolverStatusUpdater?.invoke()
+                }
             }
         }
     }
@@ -149,6 +154,8 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         requireContext().registerLocalReceiver(receiver, IntentFilter().apply {
             addAction(Constants.ACTION_PRESET_LOADED)
             addAction(Constants.ACTION_REPORT_SAMPLE_RATE)
+            addAction(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED)
+            addAction(Constants.ACTION_PREAMP_UPDATED)
         })
 
         when(args.getInt(BUNDLE_XML_RES)) {
@@ -816,8 +823,28 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         val processingPreference = findPreference<Preference>(
             getString(R.string.key_convolver_processing_rate)
         ) ?: return
+        val loudnessPreference = findPreference<Preference>(
+            getString(R.string.key_convolver_loudness)
+        )
         val sharedPreferences = preferenceManager.sharedPreferences ?: return
         val assignmentKey = getString(R.string.key_convolver_sample_rate_files)
+
+        fun renderLoudnessState(state: UnifiedPreampManager.IrLoudnessState): String = when (state) {
+            UnifiedPreampManager.IrLoudnessState.NoFile ->
+                getString(R.string.convolver_loudness_no_file)
+            UnifiedPreampManager.IrLoudnessState.Analyzing ->
+                getString(R.string.convolver_loudness_analyzing)
+            UnifiedPreampManager.IrLoudnessState.Failed ->
+                getString(R.string.convolver_loudness_failed)
+            is UnifiedPreampManager.IrLoudnessState.Ready -> when {
+                state.loudnessDb <= -0.05f ->
+                    getString(R.string.convolver_loudness_attenuated, kotlin.math.abs(state.loudnessDb), state.loudnessDb)
+                state.loudnessDb >= 0.05f ->
+                    getString(R.string.convolver_loudness_boosted, state.loudnessDb, state.loudnessDb)
+                else ->
+                    getString(R.string.convolver_loudness_neutral)
+            }
+        }
 
         fun assignments() = ConvolverSampleRateFiles.decode(
             sharedPreferences.getString(assignmentKey, "").orEmpty()
@@ -868,9 +895,26 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             else
                 getString(R.string.convolver_sample_rate_files_count, count)
             assignmentPreference.summary = assignmentsSummary
+
+            val effectiveRate = if (rate > 0) rate else 48000
+            loudnessPreference?.summary = renderLoudnessState(
+                UnifiedPreampManager.getIrLoudnessState(requireContext(), effectiveRate)
+            )
         }
 
         convolverStatusUpdater = ::updateSummary
+
+        loudnessPreference?.setOnPreferenceClickListener {
+            val rate = processingRate()
+            val effectiveRate = if (rate > 0) rate else 48000
+            val state = UnifiedPreampManager.requestConvolverAnalysis(
+                requireContext(),
+                effectiveRate,
+                force = true,
+            )
+            loudnessPreference.summary = renderLoudnessState(state)
+            true
+        }
 
         assignmentPreference.setOnPreferenceClickListener {
             filePreference.refresh()

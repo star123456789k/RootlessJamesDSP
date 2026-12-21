@@ -407,4 +407,150 @@ class PreampHeadroomCalculatorTest {
         assertEquals(7.0, withBoost.peakDb, 0.3)
         assertEquals(-7.0, withBoost.safePreampDb, 0.3)
     }
+
+    @Test
+    fun `resolveAutoPreampDb never raises preamp already at or below new margin`() {
+        // User tracked previous baseline (-5.0), switched to convolver with looser margin (-2.0) -> stay -5.0
+        assertEquals(
+            -5.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -5.0f,
+                prevBaselineDb = -5.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = -2.0f,
+            ),
+            1e-6f,
+        )
+        // User manually lowered preamp to -6.0, baseline tightened from -2.0 to -4.0 -> stay -6.0
+        assertEquals(
+            -6.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -6.0f,
+                prevBaselineDb = -2.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = -4.0f,
+            ),
+            1e-6f,
+        )
+        // Convolver disabled (baseline returns to 0.0) while user preamp is -5.0 -> stay -5.0
+        assertEquals(
+            -5.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -5.0f,
+                prevBaselineDb = -5.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = 0.0f,
+            ),
+            1e-6f,
+        )
+        // No previous baseline, current preamp -4.0 already safer than -2.0 -> stay -4.0
+        assertEquals(
+            -4.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -4.0f,
+                prevBaselineDb = 0.0f,
+                hasPrevBaseline = false,
+                newBaselineDb = -2.0f,
+            ),
+            1e-6f,
+        )
+    }
+
+    @Test
+    fun `resolveAutoPreampDb lowers only when new margin is stricter than current`() {
+        assertEquals(
+            -5.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -2.0f,
+                prevBaselineDb = -2.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = -5.0f,
+            ),
+            1e-6f,
+        )
+        assertEquals(
+            -5.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -3.0f,
+                prevBaselineDb = -2.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = -5.0f,
+            ),
+            1e-6f,
+        )
+        // forceAutoApply overrides even when raising
+        assertEquals(
+            -1.0f,
+            PreampHeadroomCalculator.resolveAutoPreampDb(
+                currentPreampDb = -5.0f,
+                prevBaselineDb = -5.0f,
+                hasPrevBaseline = true,
+                newBaselineDb = -1.0f,
+                forceAutoApply = true,
+            ),
+            1e-6f,
+        )
+    }
+
+    @Test
+    fun `computeIrLoudnessDb reflects audible attenuation and ignores ultrasonic cuts`() {
+        val sr = 48000
+        val frames = 16384
+
+        // Unity impulse -> 0 dB
+        val unity = FloatArray(frames)
+        unity[0] = 1.0f
+        assertEquals(0.0, PreampHeadroomCalculator.computeIrLoudnessDb(unity, 1, frames, sr), 0.05)
+
+        // Half-amplitude impulse -> -6.02 dB
+        val half = FloatArray(frames)
+        half[0] = 0.5f
+        assertEquals(-6.0206, PreampHeadroomCalculator.computeIrLoudnessDb(half, 1, frames, sr), 0.05)
+
+        // Wide -6 dB cut at 1 kHz (peak loudness sensitivity) should noticeably attenuate loudness
+        val midCut = FloatArray(frames)
+        val cMid = BiquadUtils.computeCoefficients(1000.0, -6.0, 0.7, ParametricEqFilterType.PEAKING, sr.toDouble())
+        val b0m = cMid.b0 / cMid.a0; val b1m = cMid.b1 / cMid.a0; val b2m = cMid.b2 / cMid.a0
+        val a1m = cMid.a1 / cMid.a0; val a2m = cMid.a2 / cMid.a0
+        var x1 = 0.0; var x2 = 0.0; var y1 = 0.0; var y2 = 0.0
+        for (n in 0 until frames) {
+            val x = if (n == 0) 1.0 else 0.0
+            val y = b0m * x + b1m * x1 + b2m * x2 - a1m * y1 - a2m * y2
+            midCut[n] = y.toFloat()
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+        }
+        val midLoudness = PreampHeadroomCalculator.computeIrLoudnessDb(midCut, 1, frames, sr)
+        assertTrue("Expected noticeable mid-band attenuation (< -1.5 dB), got $midLoudness", midLoudness < -1.5)
+
+        // -6 dB cut at 18 kHz (above audible loudness focus) should barely affect perceived loudness
+        val ultraCut = FloatArray(frames)
+        val cUltra = BiquadUtils.computeCoefficients(18000.0, -6.0, 1.41, ParametricEqFilterType.PEAKING, sr.toDouble())
+        val b0u = cUltra.b0 / cUltra.a0; val b1u = cUltra.b1 / cUltra.a0; val b2u = cUltra.b2 / cUltra.a0
+        val a1u = cUltra.a1 / cUltra.a0; val a2u = cUltra.a2 / cUltra.a0
+        x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0
+        for (n in 0 until frames) {
+            val x = if (n == 0) 1.0 else 0.0
+            val y = b0u * x + b1u * x1 + b2u * x2 - a1u * y1 - a2u * y2
+            ultraCut[n] = y.toFloat()
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+        }
+        val ultraLoudness = PreampHeadroomCalculator.computeIrLoudnessDb(ultraCut, 1, frames, sr)
+        assertTrue("Expected minimal change for 18 kHz cut (> -0.2 dB), got $ultraLoudness", ultraLoudness > -0.2)
+    }
+
+    @Test
+    fun `computeIrLoudnessDb matches between 4ch reference and 8ch complementary split`() {
+        val frames = 128
+        val ir4 = FloatArray(frames * 4)
+        val ir8 = FloatArray(frames * 8)
+        val ref = floatArrayOf(0.8f, 0.1f, 0.3f, 0.7f)
+        for (c in 0 until 4) {
+            ir4[c] = ref[c]
+            ir8[c] = ref[c] * 0.65f
+            ir8[c + 4] = ref[c] * 0.35f
+        }
+        val l4 = PreampHeadroomCalculator.computeIrLoudnessDb(ir4, 4, frames, 48000)
+        val l8 = PreampHeadroomCalculator.computeIrLoudnessDb(ir8, 8, frames, 48000)
+        assertEquals(l4, l8, 0.01)
+    }
 }

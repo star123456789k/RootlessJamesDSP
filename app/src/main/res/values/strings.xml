@@ -371,6 +371,13 @@
     <string name="convolver_sample_rate_files_count">%1$d sample-rate assignments</string>
     <string name="convolver_processing_rate">Current processing</string>
     <string name="convolver_processing_rate_status">%1$s kHz • Selected IR: %2$s</string>
+    <string name="convolver_loudness_title">Impulse loudness attenuation</string>
+    <string name="convolver_loudness_attenuated">~%1$.1f dB attenuation (%2$+.1f dB) · Tap to re-analyze</string>
+    <string name="convolver_loudness_boosted">~%1$.1f dB boost (%2$+.1f dB) · Tap to re-analyze</string>
+    <string name="convolver_loudness_neutral">No loudness change (0.0 dB) · Tap to re-analyze</string>
+    <string name="convolver_loudness_analyzing">Analyzing audible loudness band…</string>
+    <string name="convolver_loudness_no_file">No impulse response selected</string>
+    <string name="convolver_loudness_failed">Analysis failed · Tap to retry</string>
     <string name="convolver_sample_rate_select_file">Impulse response for %1$s kHz</string>
     <string name="convolver_sample_rate_use_default">None (use default impulse response)</string>
     <string name="convolver_sample_rate_unassigned">None (default)</string>

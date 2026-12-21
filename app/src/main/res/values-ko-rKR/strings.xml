@@ -130,6 +130,13 @@
     <string name="convolver_convolution_mode_original">원형</string>
     <string name="convolver_convolution_mode_shrink">축소</string>
     <string name="convolver_convolution_mode_minimum_phase_shrink">미니멈 페이즈 변환 및 축소</string>
+    <string name="convolver_loudness_title">임펄스 음량 감쇠 분석</string>
+    <string name="convolver_loudness_attenuated">약 %1$.1f dB 감쇠 (%2$+.1f dB) · 탭하여 재분석</string>
+    <string name="convolver_loudness_boosted">약 %1$.1f dB 증폭 (%2$+.1f dB) · 탭하여 재분석</string>
+    <string name="convolver_loudness_neutral">음량 변화 없음 (0.0 dB) · 탭하여 재분석</string>
+    <string name="convolver_loudness_analyzing">가청 음량 대역 분석 중…</string>
+    <string name="convolver_loudness_no_file">선택된 임펄스 응답 없음</string>
+    <string name="convolver_loudness_failed">분석 실패 · 탭하여 다시 시도</string>
     <string name="ddc_enable">주파수 응답 보정 (ViPER-DDC)</string>
     <string name="ddc_file">DDC 파일</string>
     <string name="liveprog_enable">실시간 프로그래밍 DSP</string>

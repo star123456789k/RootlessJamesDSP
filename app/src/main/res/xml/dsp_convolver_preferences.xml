@@ -26,6 +26,11 @@
             android:summary="@string/convolver_sample_rate_processing_inactive"
             android:selectable="false"
             app:iconSpaceReserved="false" />
+        <Preference
+            android:key="@string/key_convolver_loudness"
+            android:title="@string/convolver_loudness_title"
+            android:summary="@string/convolver_loudness_no_file"
+            app:iconSpaceReserved="false" />
         <ListPreference
             android:defaultValue="0"
             android:dialogTitle="@string/convolver_convolution_mode"
