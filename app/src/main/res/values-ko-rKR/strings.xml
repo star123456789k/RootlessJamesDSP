@@ -514,6 +514,12 @@
     <string name="blocklist_delete_title">선택된 앱을 목록에서 삭제하시겠습니까?</string>
     <string name="blocklist_delete">이 앱을 제외 목록에서 삭제하시겠습니까?</string>
     <string name="blocklist_no_exclusions">제외된 앱 없음</string>
+    <string name="blocklist_mode_exclude">이 앱 제외</string>
+    <string name="blocklist_mode_include">이 앱만 사용</string>
+    <string name="blocklist_no_inclusions">선택된 앱 없음</string>
+    <string name="blocklist_no_inclusions_hint">앱을 추가하기 전까지는 모든 앱이 평소처럼 처리됩니다.</string>
+    <string name="blocklist_include_delete">이 앱 처리를 중지하시겠습니까?</string>
+    <string name="title_activity_blocklist_include">포함된 앱</string>
     <string name="blocklist_unsupported_apps">지원되지 않는 앱</string>
     <string name="blocklist_unsupported_apps_message"><![CDATA[<p>이 앱은 제3자가 오디오를 캡처하지 못하도록 하는 앱을 처리하는 것을 지원하지 않습니다. 캡처 제한으로 인해 이러한 앱이 음소거되는 것을 방지하기 위해 오디오 처리에서 자동으로 제외되며 재라우팅 되지 않습니다.</p><p><u>영향을 받는 앱:</u><br/>%s</p>]]></string>
     <!-- Compatibility issue activity -->

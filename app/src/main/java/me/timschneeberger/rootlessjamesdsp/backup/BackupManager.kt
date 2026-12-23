@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
+import me.timschneeberger.rootlessjamesdsp.model.room.AllowedApp
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
@@ -75,6 +76,7 @@ class BackupManager(private val context: Context): KoinComponent {
             }
 
             val blockedAppsTempFile = File(context.cacheDir, BLOCKED_APPS_FILENAME)
+            val allowedAppsTempFile = File(context.cacheDir, ALLOWED_APPS_FILENAME)
             try {
                 Tar.Composer(file.openOutputStream().sink().gzip().buffer().outputStream()).use { c ->
                     c.metadata = mutableMapOf(
@@ -82,7 +84,8 @@ class BackupManager(private val context: Context): KoinComponent {
                         META_FLAVOR to BuildConfig.FLAVOR,
                         META_IS_BACKUP to true.toString(),
                         META_HAS_DEVICE_PROFILES to false.toString(),
-                        META_HAS_BLOCKED_APPS to false.toString()
+                        META_HAS_BLOCKED_APPS to false.toString(),
+                        META_HAS_ALLOWED_APPS to false.toString()
                     )
 
                     File(context.applicationInfo.dataDir + "/shared_prefs")
@@ -130,9 +133,34 @@ class BackupManager(private val context: Context): KoinComponent {
                         c.metadata[META_HAS_BLOCKED_APPS] = true.toString()
                         c.add(blockedAppsTempFile, BLOCKED_APPS_FILENAME)
                     }
+
+                    val allowedApps = runCatching {
+                        runBlocking {
+                            AppBlocklistDatabase.getDatabase(context, CoroutineScope(SupervisorJob()))
+                                .appBlocklistDao()
+                                .getAllAllowed()
+                                .first()
+                        }
+                    }.getOrDefault(emptyList())
+                    if (allowedApps.isNotEmpty()) {
+                        val jsonArray = JSONArray()
+                        allowedApps.forEach { app ->
+                            jsonArray.put(
+                                JSONObject().apply {
+                                    put("uid", app.uid)
+                                    put("package_name", app.packageName ?: JSONObject.NULL)
+                                    put("app_name", app.appName ?: JSONObject.NULL)
+                                }
+                            )
+                        }
+                        allowedAppsTempFile.writeText(jsonArray.toString())
+                        c.metadata[META_HAS_ALLOWED_APPS] = true.toString()
+                        c.add(allowedAppsTempFile, ALLOWED_APPS_FILENAME)
+                    }
                 }
             } finally {
                 blockedAppsTempFile.delete()
+                allowedAppsTempFile.delete()
             }
 
 
@@ -185,6 +213,9 @@ class BackupManager(private val context: Context): KoinComponent {
                         }
                         else if(file.isFile && file.name == BLOCKED_APPS_FILENAME) {
                             restoreBlockedApps(file, dirty)
+                        }
+                        else if(file.isFile && file.name == ALLOWED_APPS_FILENAME) {
+                            restoreAllowedApps(file, dirty)
                         }
                     }
 
@@ -281,18 +312,52 @@ class BackupManager(private val context: Context): KoinComponent {
         Timber.i("Restored ${restored.size} blocked app(s) from backup")
     }
 
+    private fun restoreAllowedApps(jsonFile: File, dirty: Boolean) {
+        val jsonArray = JSONArray(jsonFile.readText())
+        val restored = ArrayList<AllowedApp>(jsonArray.length())
+        for (i in 0 until jsonArray.length()) {
+            val obj = jsonArray.optJSONObject(i) ?: continue
+            val pkg = obj.optString("package_name").takeIf { it.isNotEmpty() && !obj.isNull("package_name") }
+            val appName = obj.optString("app_name").takeIf { it.isNotEmpty() && !obj.isNull("app_name") }
+            val savedUid = obj.optInt("uid", -1)
+            val resolvedUid = if (pkg != null) {
+                runCatching {
+                    context.packageManager.getApplicationInfoCompat(pkg, 0).uid
+                }.getOrDefault(savedUid)
+            } else {
+                savedUid
+            }
+            if (resolvedUid > 0) {
+                restored.add(AllowedApp(resolvedUid, pkg, appName))
+            }
+        }
+        runBlocking {
+            val dao = AppBlocklistDatabase.getDatabase(context, CoroutineScope(SupervisorJob()))
+                .appBlocklistDao()
+            if (!dirty) {
+                dao.deleteAllAllowed()
+            }
+            if (restored.isNotEmpty()) {
+                dao.insertAllAllowed(*restored.toTypedArray())
+            }
+        }
+        Timber.i("Restored ${restored.size} allowed app(s) from backup")
+    }
+
     companion object {
         private const val META_MIN_VERSION_CODE = "min_version_code"
         private const val META_FLAVOR = "flavor"
         private const val META_HAS_DEVICE_PROFILES = "has_device_profiles"
         private const val META_HAS_BLOCKED_APPS = "has_blocked_apps"
+        private const val META_HAS_ALLOWED_APPS = "has_allowed_apps"
         const val META_IS_BACKUP = "is_backup"
         const val BLOCKED_APPS_FILENAME = "blocked_apps.json"
+        const val ALLOWED_APPS_FILENAME = "allowed_apps.json"
 
         /**
          * Strict allowlist matching the layout [createBackup] produces:
          * `shared_prefs/dsp_*.xml` (flat), any path under `profiles/`,
-         * `blocked_apps.json`, and `<LibraryDir>/<file with known extension>` (flat).
+         * `blocked_apps.json`, `allowed_apps.json`, and `<LibraryDir>/<file with known extension>` (flat).
          * Everything else — including `profiles/../../…`-style names — is rejected
          * here and by the canonical-path check in [Tar.Reader.extract].
          */
@@ -303,7 +368,7 @@ class BackupManager(private val context: Context): KoinComponent {
             // Tar.Reader re-checks this, but the allowlist must be exact too.
             if (normalized.split('/').any { it == ".." }) return false
 
-            if (normalized == BLOCKED_APPS_FILENAME) {
+            if (normalized == BLOCKED_APPS_FILENAME || normalized == ALLOWED_APPS_FILENAME) {
                 return true
             }
 

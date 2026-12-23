@@ -27,6 +27,7 @@ import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.interop.JamesDspRemoteEngine
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.root.RemoteEffectSession
+import me.timschneeberger.rootlessjamesdsp.model.room.AllowedApp
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistRepository
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
@@ -79,29 +80,38 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
     private val blockedAppDatabase by lazy { AppBlocklistDatabase.getDatabase(this, applicationScope) }
     private val blockedAppRepository by lazy { AppBlocklistRepository(blockedAppDatabase.appBlocklistDao()) }
     private val blockedApps by lazy { blockedAppRepository.blocklist.asLiveData() }
-    private val blockedAppObserver = Observer<List<BlockedApp>?> { apps ->
-        if(!app.isEnhancedProcessing)
-            return@Observer
+    private val allowedApps by lazy { blockedAppRepository.allowlist.asLiveData() }
+    private val blockedAppObserver = Observer<List<BlockedApp>?> {
+        applyAppListFilter()
+    }
+    private val allowedAppObserver = Observer<List<AllowedApp>?> {
+        applyAppListFilter()
+    }
 
-        // The same list, read either way round (port d69429b, report K12). In
-        // allowlist mode an empty list means "not configured yet" rather than
-        // "process nothing", so it falls through to the ordinary behaviour
-        // until at least one app has been picked.
-        apps?.map { it.uid }?.let { uids ->
-            val allowlist = preferences.get<Boolean>(R.string.key_blocklist_allowlist_mode) &&
-                    uids.isNotEmpty()
-            if (allowlist) {
-                Timber.d("blockedAppObserver: Allowed UIDs only: ${uids.joinToString("; ")}")
+    private fun applyAppListFilter() {
+        if (!app.isEnhancedProcessing)
+            return
+
+        val isAllowlistMode = preferences.get<Boolean>(R.string.key_blocklist_allowlist_mode)
+        if (isAllowlistMode) {
+            val uids = allowedApps.value?.map { it.uid }.orEmpty()
+            if (uids.isNotEmpty()) {
+                Timber.d("applyAppListFilter: Allowed UIDs only: ${uids.joinToString("; ")}")
                 app.rootSessionDatabase.setExcludedUids(arrayOf())
                 app.rootSessionDatabase.setAllowedUids(uids.toTypedArray())
-            }
-            else {
-                Timber.d("blockedAppObserver: Excluded UIDs: ${uids.joinToString("; ")}")
+            } else {
+                // Empty allowlist means "not configured yet" rather than "process nothing".
+                Timber.d("applyAppListFilter: Allowlist empty; processing all apps")
                 app.rootSessionDatabase.setAllowedUids(null)
-                app.rootSessionDatabase.setExcludedUids(uids.toTypedArray())
+                app.rootSessionDatabase.setExcludedUids(arrayOf())
             }
-            sessionDumpManager?.pollOnce(false)
+        } else {
+            val uids = blockedApps.value?.map { it.uid }.orEmpty()
+            Timber.d("applyAppListFilter: Excluded UIDs: ${uids.joinToString("; ")}")
+            app.rootSessionDatabase.setAllowedUids(null)
+            app.rootSessionDatabase.setExcludedUids(uids.toTypedArray())
         }
+        sessionDumpManager?.pollOnce(false)
     }
 
 
@@ -126,6 +136,7 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
 
         // Setup database observer
         blockedApps.observeForever(blockedAppObserver)
+        allowedApps.observeForever(allowedAppObserver)
 
         // Launch foreground service
         val notification = if (app.isLegacyMode)
@@ -222,6 +233,7 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
 
         // Unregister database observer
         blockedApps.removeObserver(blockedAppObserver)
+        allowedApps.removeObserver(allowedAppObserver)
         audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback)
 
         // Notify app about service termination and unregister
@@ -242,10 +254,7 @@ class RootAudioProcessorService : BaseAudioProcessorService(), KoinComponent,
         when (key) {
             getString(R.string.key_audioformat_processing) -> { updateServiceNotification() }
             getString(R.string.key_blocklist_allowlist_mode) -> {
-                // Re-run the app list through the observer so the change takes
-                // effect now rather than the next time the list itself is
-                // edited (port d69429b, report K12).
-                blockedAppObserver.onChanged(blockedApps.value)
+                applyAppListFilter()
             }
             getString(R.string.key_powered_on) -> {
                 app.rootSessionDatabase.enabled = sharedPreferences?.getBoolean(key, true) ?: true

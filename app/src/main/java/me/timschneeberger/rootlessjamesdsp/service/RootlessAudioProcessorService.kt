@@ -63,6 +63,7 @@ import me.timschneeberger.rootlessjamesdsp.interop.JamesDspLocalEngine
 import me.timschneeberger.rootlessjamesdsp.interop.ProcessorMessageHandler
 import me.timschneeberger.rootlessjamesdsp.model.IEffectSession
 import me.timschneeberger.rootlessjamesdsp.model.preference.AudioEncoding
+import me.timschneeberger.rootlessjamesdsp.model.room.AllowedApp
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistDatabase
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistRepository
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
@@ -414,9 +415,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
     private val blockedAppDatabase by lazy { AppBlocklistDatabase.getDatabase(this, applicationScope) }
     private val blockedAppRepository by lazy { AppBlocklistRepository(blockedAppDatabase.appBlocklistDao()) }
     private val blockedApps by lazy { blockedAppRepository.blocklist.asLiveData() }
+    private val allowedApps by lazy { blockedAppRepository.allowlist.asLiveData() }
     private val blockedAppObserver = Observer<List<BlockedApp>?> {
-        Timber.d("blockedAppObserver: Database changed; ignored=${!isRunning}")
-        if (isRunning)
+        Timber.d("blockedAppObserver: Blocklist changed; ignored=${!isRunning || allowlistMode}")
+        if (isRunning && !allowlistMode)
+            recreateRecorderRequested = true
+    }
+    private val allowedAppObserver = Observer<List<AllowedApp>?> {
+        Timber.d("allowedAppObserver: Allowlist changed; ignored=${!isRunning || !allowlistMode}")
+        if (isRunning && allowlistMode)
             recreateRecorderRequested = true
     }
 
@@ -490,6 +497,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Setup database observer
         blockedApps.observeForever(blockedAppObserver)
+        allowedApps.observeForever(allowedAppObserver)
 
         notificationManager.cancel(Notifications.ID_SERVICE_STARTUP)
 
@@ -693,6 +701,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
 
         // Unregister database observer
         blockedApps.removeObserver(blockedAppObserver)
+        allowedApps.removeObserver(allowedAppObserver)
         audioManager.unregisterAudioPlaybackCallback(sampleRatePlaybackCallback)
         audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         routingObserver.unregisterOnRoutingChangeListener(routingChangedCallback)
@@ -3233,7 +3242,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         val restricted = if (excludeRestrictedSessions)
             sessionManager?.sessionPolicyDatabase?.getRestrictedUids()!!.toSet()
         else emptySet()
-        val requested = if (allowlistMode) blockedApps.value?.map { it.uid }.orEmpty() else emptyList()
+        val requested = if (allowlistMode) allowedApps.value?.map { it.uid }.orEmpty() else emptyList()
         val allowed = requested.filter { it != Process.myUid() && !restricted.contains(it) }
         if (allowlistMode && requested.size != allowed.size)
             Timber.w("buildAudioRecord: ${requested.size - allowed.size} allowlisted app(s) " +

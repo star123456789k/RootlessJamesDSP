@@ -10,6 +10,7 @@ class AppBlocklistViewModel(private val repository: AppBlocklistRepository) : Vi
     //   the UI when the data actually changes.
     // - Repository is completely separated from the UI through the ViewModel.
     val blockedApps: LiveData<List<BlockedApp>> = repository.blocklist.asLiveData()
+    val allowedApps: LiveData<List<AllowedApp>> = repository.allowlist.asLiveData()
 
     /**
      * Launching a new coroutine to insert the data in a non-blocking way
@@ -27,6 +28,18 @@ class AppBlocklistViewModel(private val repository: AppBlocklistRepository) : Vi
      */
     fun delete(word: BlockedApp) = viewModelScope.launch {
         repository.delete(word)
+    }
+
+    fun insertAllowed(app: AllowedApp) = viewModelScope.launch {
+        repository.insertAllowed(app)
+    }
+
+    fun insertAllAllowed(apps: List<AllowedApp>) = viewModelScope.launch {
+        repository.insertAllAllowed(apps)
+    }
+
+    fun deleteAllowed(app: AllowedApp) = viewModelScope.launch {
+        repository.deleteAllowed(app)
     }
 }
 

@@ -26,4 +26,16 @@ interface AppBlocklistDao {
 
     @Query("DELETE FROM blockedapp")
     suspend fun deleteAll()
+
+    @Query("SELECT * FROM allowed_apps")
+    fun getAllAllowed(): Flow<List<AllowedApp>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllAllowed(vararg allowedApps: AllowedApp)
+
+    @Delete
+    suspend fun deleteAllowed(app: AllowedApp)
+
+    @Query("DELETE FROM allowed_apps")
+    suspend fun deleteAllAllowed()
 }

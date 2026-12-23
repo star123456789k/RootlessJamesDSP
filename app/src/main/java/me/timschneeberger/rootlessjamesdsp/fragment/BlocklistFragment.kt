@@ -18,6 +18,7 @@ import me.timschneeberger.rootlessjamesdsp.adapter.AppBlocklistAdapter
 import me.timschneeberger.rootlessjamesdsp.databinding.FragmentBlocklistBinding
 import me.timschneeberger.rootlessjamesdsp.model.AppInfo
 import me.timschneeberger.rootlessjamesdsp.model.ItemViewModel
+import me.timschneeberger.rootlessjamesdsp.model.room.AllowedApp
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistViewModel
 import me.timschneeberger.rootlessjamesdsp.model.room.AppBlocklistViewModelFactory
 import me.timschneeberger.rootlessjamesdsp.model.room.BlockedApp
@@ -62,10 +63,12 @@ class BlocklistFragment : Fragment() {
 
         appListViewModel.selectedItems.observe(viewLifecycleOwner) { selectedApps ->
             if (selectedApps.isEmpty()) return@observe
-            val blocked = selectedApps
-                .distinctBy { it.uid }
-                .map { BlockedApp(it.uid, it.packageName, it.appName) }
-            viewModel.insertAll(blocked)
+            val distinct = selectedApps.distinctBy { it.uid }
+            if (isAllowlistMode) {
+                viewModel.insertAllAllowed(distinct.map { AllowedApp(it.uid, it.packageName, it.appName) })
+            } else {
+                viewModel.insertAll(distinct.map { BlockedApp(it.uid, it.packageName, it.appName) })
+            }
             appListViewModel.clearSelectedItems()
         }
 
@@ -73,15 +76,20 @@ class BlocklistFragment : Fragment() {
         adapter.setOnItemClickListener {
             val message = if (isAllowlistMode) R.string.blocklist_include_delete else R.string.blocklist_delete
             requireContext().showYesNoAlert(R.string.blocklist_delete_title, message) { confirm ->
-                if(confirm)
-                    viewModel.delete(it)
+                if (confirm) {
+                    if (isAllowlistMode) {
+                        viewModel.deleteAllowed(AllowedApp(it.uid, it.packageName, it.appName))
+                    } else {
+                        viewModel.delete(it)
+                    }
+                }
             }
         }
 
-        // The same list read either way round: skip these apps, or process
-        // only these apps. The capture API forbids matching and excluding at
-        // once, so this is a mode rather than a second list (port d69429b,
-        // report K12).
+        // Skip these apps and Only these apps are stored in separate tables so
+        // switching modes never mixes or overwrites the other list. The capture
+        // API forbids matching and excluding at once, so only the active list
+        // is applied at runtime.
         binding.modeToggle.check(if (isAllowlistMode) R.id.modeInclude else R.id.modeExclude)
         binding.modeToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -89,6 +97,7 @@ class BlocklistFragment : Fragment() {
             if (allowlist == isAllowlistMode) return@addOnButtonCheckedListener
             preferences.set(R.string.key_blocklist_allowlist_mode, allowlist)
             updateModeLabels()
+            renderCurrentList()
         }
         updateModeLabels()
 
@@ -104,31 +113,48 @@ class BlocklistFragment : Fragment() {
         }
         updateUnsupportedApps()
 
-        viewModel.blockedApps.observe(requireActivity()) { apps ->
-            val isEmpty = apps == null || apps.isEmpty()
-
-            // Update the cached copy of the blocked apps in the adapter.
-            apps?.let { list ->
-                list.forEach {
-                    it.appIcon = if(iconCache.containsKey(it.uid))
-                        iconCache[it.uid]
-                    else {
-                        it.packageName?.let { pkg ->
-                            val icon = requireContext().getAppIcon(pkg)
-                            icon?.let { i ->
-                                iconCache[it.uid] = i
-                            }
-                            icon
-                        }
-                    }
-                }
-                adapter.submitList(list.sortedBy { it.appName })
-            }
-            binding.recyclerview.isVisible = !isEmpty
-            binding.emptyview.isVisible = isEmpty
+        viewModel.blockedApps.observe(viewLifecycleOwner) {
+            if (!isAllowlistMode) renderCurrentList()
         }
+        viewModel.allowedApps.observe(viewLifecycleOwner) {
+            if (isAllowlistMode) renderCurrentList()
+        }
+        renderCurrentList()
 
         return binding.root
+    }
+
+    private fun currentDisplayedApps(): List<BlockedApp> {
+        return if (isAllowlistMode) {
+            viewModel.allowedApps.value?.map { it.toBlockedApp() }.orEmpty()
+        } else {
+            viewModel.blockedApps.value.orEmpty()
+        }
+    }
+
+    private fun renderCurrentList() {
+        val list = currentDisplayedApps()
+        val isEmpty = list.isEmpty()
+
+        val ctx = context
+        if (ctx != null) {
+            list.forEach {
+                it.appIcon = if (iconCache.containsKey(it.uid)) {
+                    iconCache[it.uid]
+                } else {
+                    it.packageName?.let { pkg ->
+                        val icon = ctx.getAppIcon(pkg)
+                        icon?.let { i ->
+                            iconCache[it.uid] = i
+                        }
+                        icon
+                    }
+                }
+            }
+        }
+        adapter.submitList(list.sortedBy { it.appName })
+        binding.recyclerview.isVisible = !isEmpty
+        binding.emptyview.isVisible = isEmpty
     }
 
     private val isAllowlistMode: Boolean
@@ -165,7 +191,7 @@ class BlocklistFragment : Fragment() {
     fun showAppSelector() {
         val tag = AppsListFragment::class.java.name
         if (childFragmentManager.findFragmentByTag(tag) == null) {
-            val existingUids = viewModel.blockedApps.value?.map { it.uid }?.toIntArray() ?: intArrayOf()
+            val existingUids = currentDisplayedApps().map { it.uid }.toIntArray()
             AppsListFragment.newInstance(existingUids).show(childFragmentManager, tag)
         }
     }

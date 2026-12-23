@@ -41,9 +41,9 @@
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
-    <!-- One list, read either way round: skip these apps, or process only
-         these apps. The capture API forbids matching and excluding at once,
-         so this is a mode on the list, not a second list. -->
+    <!-- Skip these apps and Only these apps are stored separately. The capture
+         API forbids matching and excluding at once, so only the active tab's
+         list is applied at runtime. -->
     <com.google.android.material.button.MaterialButtonToggleGroup
         android:id="@+id/modeToggle"
         android:layout_width="wrap_content"
