@@ -753,7 +753,13 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
 
         val applied = setConvolverInternal(true, imp, info[0], info[1], info[2], targetSampleRate)
         if (applied) {
-            UnifiedPreampManager.updateIrSpectrum(context, imp, info[0], info[1], targetSampleRate)
+            val irFingerprint = UnifiedPreampManager.buildConvolverFingerprint(
+                file = file,
+                convMode = optimizationMode,
+                advImp = waveEditStr,
+                sampleRateInt = targetSampleRate,
+            )
+            UnifiedPreampManager.updateIrSpectrum(context, imp, info[0], info[1], targetSampleRate, irFingerprint)
         }
         lastConvolverSourceKey = if (applied) sourceKey else null
         return applied

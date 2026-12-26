@@ -79,6 +79,9 @@ object UnifiedPreampManager {
     private var cachedIrLoudnessDb: Float? = null
 
     @Volatile
+    private var cachedIrChannels: Int = 0
+
+    @Volatile
     private var cachedIrSampleRate: Int = 0
 
     @Volatile
@@ -167,9 +170,16 @@ object UnifiedPreampManager {
         }
         val file = File(fullPath)
         if (fullPath.isBlank() || !file.isFile) return null
-        val fingerprint = "v4|${file.absolutePath}|${file.lastModified()}|${file.length()}|$convMode|$advImp|$sampleRateInt"
+        val fingerprint = buildConvolverFingerprint(file, convMode, advImp, sampleRateInt)
         return ResolvedConvolverConfig(fullPath, convMode, advImp, fingerprint)
     }
+
+    fun buildConvolverFingerprint(
+        file: File,
+        convMode: Int,
+        advImp: String,
+        sampleRateInt: Int,
+    ): String = "v4|${file.absolutePath}|${file.lastModified()}|${file.length()}|$convMode|$advImp|$sampleRateInt"
 
     private fun parseAdvImp(waveEditStr: String): IntArray {
         val advSetting = IntArray(6)
@@ -194,13 +204,38 @@ object UnifiedPreampManager {
         runCatching {
             val prefs = loudnessCachePrefs(context)
             val editor = prefs.edit()
-            if (!prefs.contains(fingerprint) && prefs.all.size >= MAX_LOUDNESS_CACHE_ENTRIES) {
+            if (!prefs.contains(fingerprint) && prefs.all.size >= MAX_LOUDNESS_CACHE_ENTRIES * 2) {
                 editor.clear()
             }
             editor.putFloat(fingerprint, loudnessDb).apply()
         }.onFailure {
             Timber.w(it, "Failed to persist IR loudness cache")
         }
+    }
+
+    private fun saveChannelsForFingerprint(context: Context, fingerprint: String, channels: Int) {
+        if (fingerprint.isEmpty() || channels <= 0) return
+        val key = "ch|$fingerprint"
+        runCatching {
+            val prefs = loudnessCachePrefs(context)
+            val editor = prefs.edit()
+            if (!prefs.contains(key) && prefs.all.size >= MAX_LOUDNESS_CACHE_ENTRIES * 2) {
+                editor.clear()
+            }
+            editor.putInt(key, channels).apply()
+        }.onFailure {
+            Timber.w(it, "Failed to persist IR channel count cache")
+        }
+    }
+
+    private fun getSavedChannelsForFingerprint(context: Context, fingerprint: String): Int? {
+        if (fingerprint.isEmpty()) return null
+        val key = "ch|$fingerprint"
+        return runCatching {
+            val prefs = loudnessCachePrefs(context)
+            if (!prefs.contains(key)) return@runCatching null
+            prefs.getInt(key, 0).takeIf { it > 0 }
+        }.getOrNull()
     }
 
     private fun getSavedLoudnessForFingerprint(context: Context, fingerprint: String): Float? {
@@ -382,6 +417,15 @@ object UnifiedPreampManager {
         }
     }
 
+    fun getCachedIrChannels(context: Context, sampleRate: Int = 0): Int {
+        val srInt = resolveEffectiveSampleRate(context, sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
+        val config = resolveConvolverConfig(context, srInt) ?: return 0
+        if (cachedIrFingerprint == config.fingerprint && cachedIrChannels > 0) {
+            return cachedIrChannels
+        }
+        return getSavedChannelsForFingerprint(context, config.fingerprint) ?: 0
+    }
+
     fun updateIrSpectrum(
         context: Context,
         ir: FloatArray,
@@ -407,12 +451,14 @@ object UnifiedPreampManager {
         val effectiveFingerprint = fingerprint ?: resolveConvolverConfig(context, sampleRate)?.fingerprint.orEmpty()
         cachedIrSpectrum = spectrum
         cachedIrLoudnessDb = if (loudnessFloat.isFinite()) loudnessFloat else 0f
+        cachedIrChannels = irChannels
         cachedIrSampleRate = sampleRate
         cachedIrFingerprint = effectiveFingerprint
         failedIrFingerprint = null
         if (effectiveFingerprint.isNotEmpty()) {
             writeDiskCache(context, spectrum, analysis.loudnessDb, sampleRate, effectiveFingerprint)
             saveLoudnessForFingerprint(context, effectiveFingerprint, loudnessFloat)
+            saveChannelsForFingerprint(context, effectiveFingerprint, irChannels)
         }
         context.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
     }
@@ -420,6 +466,7 @@ object UnifiedPreampManager {
     fun clearIrSpectrum(context: Context? = null) {
         cachedIrSpectrum = null
         cachedIrLoudnessDb = null
+        cachedIrChannels = 0
         cachedIrSampleRate = 0
         cachedIrFingerprint = null
         context?.let { ctx ->

@@ -137,12 +137,16 @@
     <string name="convolver_loudness_analyzing">가청 음량 대역 분석 중…</string>
     <string name="convolver_loudness_no_file">선택된 임펄스 응답 없음</string>
     <string name="convolver_loudness_failed">분석 실패 · 탭하여 다시 시도</string>
+    <string name="convolver_dual8ch_pae_linked">8채널 듀얼 버스 PAE 연동됨 (LiveProg spl0–3 → 8ch IR)</string>
+    <string name="convolver_dual8ch_warning_no_pae">주의: 8채널 듀얼 버스 IR 사용 중이지만 4버스 PAE LiveProg가 비활성 상태입니다(Primary+Ambient 동일 신호 합산).</string>
     <string name="ddc_enable">주파수 응답 보정 (ViPER-DDC)</string>
     <string name="ddc_file">DDC 파일</string>
     <string name="liveprog_enable">실시간 프로그래밍 DSP</string>
     <string name="liveprog_file">Liveprog 스크립트</string>
     <string name="liveprog_before_convolver">컨볼버 앞단에서 실행</string>
     <string name="liveprog_before_convolver_summary">바이노럴 ILD/ITD 정위 왜곡을 막기 위해 컨볼버 진입 전에 Liveprog(예: DRX10K)를 실행합니다 (8채널 듀얼 버스 IR은 자동 적용)</string>
+    <string name="liveprog_pae_warning_no_8ch_ir">주의: 4버스 PAE 스크립트(spl2/spl3)가 켜져 있지만 8채널 듀얼 버스 IR이 비활성 상태입니다. 앰비언트 버스가 버려집니다.</string>
+    <string name="liveprog_pae_active_8ch">8채널 듀얼 버스 PAE 파이프라인 활성 (LiveProg → 8채널 컨볼버 자동 적용)</string>
     <string name="liveprog_additional_params">추가 스크립트 매개변수</string>
     <string name="liveprog_additional_params_not_supported">선택된 스크립트에는 사용자 지정 가능한 매개변수가 없습니다</string>
     <string name="liveprog_not_found">스크립트를 찾을 수 없음</string>
@@ -446,6 +450,7 @@
     <!-- JamesDSP engine messages -->
     <string name="message_vdc_corrupt">선택된 VDC 파일이 손상되었습니다. 다른 파일을 선택해 주세요.</string>
     <string name="message_irs_corrupt">선택된 임펄스 응답이 손상되었습니다. 다른 응답을 선택해 주세요.</string>
+    <string name="message_irs_no_frames">임펄스 응답을 불러올 수 없습니다(빈 파일, 미지원 채널 수 또는 최대 길이 초과).</string>
     <string name="message_convolver_advimp_invalid">컨볼버: 고급 파형 편집에 잘못된 값이 포함되어 있습니다.</string>
     <string name="message_liveprog_compile_fail">Liveprog를 실행하지 못했습니다. 선택된 스크립트가 손상되었습니다. 디버깅하려면 스크립트 에디터를 사용해 주세요.</string>
     <!-- GraphicEQ editor -->

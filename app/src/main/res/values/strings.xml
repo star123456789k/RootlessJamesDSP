@@ -378,6 +378,8 @@
     <string name="convolver_loudness_analyzing">Analyzing audible loudness band…</string>
     <string name="convolver_loudness_no_file">No impulse response selected</string>
     <string name="convolver_loudness_failed">Analysis failed · Tap to retry</string>
+    <string name="convolver_dual8ch_pae_linked">8ch Dual-Bus PAE linked (LiveProg spl0–3 → 8ch IR)</string>
+    <string name="convolver_dual8ch_warning_no_pae">Warning: 8ch Dual-Bus IR is active without a 4-bus PAE LiveProg script; Primary and Ambient are summing the same input.</string>
     <string name="convolver_sample_rate_select_file">Impulse response for %1$s kHz</string>
     <string name="convolver_sample_rate_use_default">None (use default impulse response)</string>
     <string name="convolver_sample_rate_unassigned">None (default)</string>
@@ -399,6 +401,8 @@
     <string name="liveprog_file">Liveprog script</string>
     <string name="liveprog_before_convolver">Run before Convolver</string>
     <string name="liveprog_before_convolver_summary">Process Liveprog (e.g. DRX10K) prior to Convolver to preserve binaural spatial cues (always enabled for 8ch Dual-Bus IR)</string>
+    <string name="liveprog_pae_warning_no_8ch_ir">Warning: 4-bus PAE script (spl2/spl3) is active, but an 8ch Dual-Bus IR is not active. The ambient bus is being discarded.</string>
+    <string name="liveprog_pae_active_8ch">8ch Dual-Bus PAE pipeline active (LiveProg → 8ch Convolver automatic)</string>
     <string name="liveprog_additional_params">Additional script parameters</string>
     <string name="liveprog_additional_params_not_supported">Selected script has no customizable parameters</string>
     <string name="liveprog_not_found">Script not found</string>
@@ -839,6 +843,7 @@
     <!-- JamesDSP engine messages -->
     <string name="message_vdc_corrupt">Selected VDC file is corrupt. Please choose another one.</string>
     <string name="message_irs_corrupt">Selected impulse response is corrupt. Please choose another one.</string>
+    <string name="message_irs_no_frames">Impulse response could not be loaded (empty, unsupported channel count, or too long).</string>
     <string name="message_convolver_advimp_invalid">Convolver: Advanced waveform editing contains invalid values.</string>
     <string name="message_liveprog_compile_fail">Liveprog execution failed. Selected script is damaged. Please use the script editor for debugging.</string>
 

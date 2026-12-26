@@ -8,6 +8,7 @@ extern "C" {
 typedef void (*stdOutHandler)(const char*, void*);
 
 extern void setStdOutHandler(stdOutHandler funcPtr, void* userData);
+extern void clearStdOutHandlerIfOwner(void* userData);
 extern int isStdOutHandlerSet();
 extern void JamesDSPEnsureGlobalMemoryAllocated(void);
 

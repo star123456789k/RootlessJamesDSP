@@ -29,6 +29,7 @@ import me.timschneeberger.rootlessjamesdsp.activity.MeasurementActivity
 import me.timschneeberger.rootlessjamesdsp.activity.SquigActivity
 import me.timschneeberger.rootlessjamesdsp.activity.LiveprogParamsActivity
 import me.timschneeberger.rootlessjamesdsp.adapter.RoundedRipplePreferenceGroupAdapter
+import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.preference.CompanderPreference
 import me.timschneeberger.rootlessjamesdsp.preference.EqualizerPreference
@@ -60,6 +61,9 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private var recyclerView: RecyclerView? = null
     private var reportedProcessingSampleRate: Int? = null
     private var convolverStatusUpdater: (() -> Unit)? = null
+    private var liveprogStatusUpdater: (() -> Unit)? = null
+    private var cachedLiveprogAuxKey: String? = null
+    private var cachedLiveprogUsesAux: Boolean = false
     private var applyingVoiceIsolationPreset = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hasPendingPrefUpdate = false
@@ -71,6 +75,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
     private val listener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             convolverStatusUpdater?.invoke()
+            liveprogStatusUpdater?.invoke()
 
             val ctx = context ?: return@OnSharedPreferenceChangeListener
             // Squig Live: sync key_squig_enable → key_squig_peq_enable so the
@@ -124,10 +129,14 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                         .getFloatExtra(Constants.EXTRA_SAMPLE_RATE, 0f)
                         .roundToInt()
                     convolverStatusUpdater?.invoke()
+                    liveprogStatusUpdater?.invoke()
                 }
                 Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED,
-                Constants.ACTION_PREAMP_UPDATED -> {
+                Constants.ACTION_PREAMP_UPDATED,
+                Constants.ACTION_PREFERENCES_UPDATED,
+                Constants.ACTION_SERVICE_RELOAD_LIVEPROG -> {
                     convolverStatusUpdater?.invoke()
+                    liveprogStatusUpdater?.invoke()
                 }
             }
         }
@@ -156,6 +165,8 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             addAction(Constants.ACTION_REPORT_SAMPLE_RATE)
             addAction(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED)
             addAction(Constants.ACTION_PREAMP_UPDATED)
+            addAction(Constants.ACTION_PREFERENCES_UPDATED)
+            addAction(Constants.ACTION_SERVICE_RELOAD_LIVEPROG)
         })
 
         when(args.getInt(BUNDLE_XML_RES)) {
@@ -236,9 +247,38 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                 val liveprogParams = findPreference<Preference>(getString(R.string.key_liveprog_params))
                 val liveprogEdit = findPreference<Preference>(getString(R.string.key_liveprog_edit))
                 val liveprogFile = findPreference<FileLibraryPreference>(getString(R.string.key_liveprog_file))
+                val liveprogBeforeConvolverPref = findPreference<Preference>(getString(R.string.key_liveprog_before_convolver))
+
+                fun updateLiveprogPairingStatus() {
+                    val ctx = context ?: return
+                    if (!isAdded) return
+                    val liveprogEnabled = preferenceManager.sharedPreferences
+                        ?.getBoolean(ctx.getString(R.string.key_liveprog_enable), false) == true
+                    liveprogFile?.value?.takeIf { it.isNotBlank() }?.let {
+                        eelParser.load(FileLibraryPreference.createFullPathCompat(ctx, it))
+                    }
+                    val is4BusPae = eelParser.isFileLoaded && eelParser.usesAuxBus()
+                    val convPrefs = PreferenceCache.getPreferences(ctx, Constants.PREF_CONVOLVER)
+                    val convolverEnabled = convPrefs.getBoolean(ctx.getString(R.string.key_convolver_enable), false)
+                    val appRate = (ctx.applicationContext as? MainApplication)?.engineSampleRate?.roundToInt() ?: 0
+                    val rate = reportedProcessingSampleRate?.takeIf { it > 0 } ?: appRate.takeIf { it > 0 } ?: 48000
+                    val irChannels = UnifiedPreampManager.getCachedIrChannels(ctx, rate)
+
+                    liveprogBeforeConvolverPref?.summary = when {
+                        liveprogEnabled && is4BusPae && (!convolverEnabled || irChannels in 1..4) ->
+                            ctx.getString(R.string.liveprog_pae_warning_no_8ch_ir)
+                        liveprogEnabled && is4BusPae && convolverEnabled && irChannels == 8 ->
+                            ctx.getString(R.string.liveprog_pae_active_8ch)
+                        else ->
+                            ctx.getString(R.string.liveprog_before_convolver_summary)
+                    }
+                }
+
+                liveprogStatusUpdater = ::updateLiveprogPairingStatus
 
                 fun updateLiveprog(newValue: String) {
-                    eelParser.load(FileLibraryPreference.createFullPathCompat(requireContext(), newValue))
+                    val ctx = context ?: return
+                    eelParser.load(FileLibraryPreference.createFullPathCompat(ctx, newValue))
                     val count = eelParser.properties.size
                     val filePresent = eelParser.contents != null
                     val uiUpdate = {
@@ -251,6 +291,7 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                                 resources.getQuantityString(R.plurals.custom_parameters, count, count)
                             else
                                 getString(R.string.liveprog_additional_params_not_supported)
+                            updateLiveprogPairingStatus()
                         }
                         catch(ex: IllegalStateException) {
                             /* Because this lambda is executed async, it is possible that it is called
@@ -298,6 +339,8 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
                     startActivity(intent)
                     true
                 }
+
+                updateLiveprogPairingStatus()
             }
             R.xml.dsp_graphiceq_preferences -> {
                 findPreference<Preference>(getString(R.string.key_geq_nodes))?.setOnPreferenceClickListener {
@@ -879,26 +922,61 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
         }
 
         fun updateSummary() {
+            val ctx = context ?: return
+            if (!isAdded) return
             val count = assignments().size
             val rate = processingRate()
-            processingPreference.summary = if (rate > 0) {
-                getString(
+            val effectiveRate = if (rate > 0) rate else 48000
+            val convEnabled = sharedPreferences.getBoolean(ctx.getString(R.string.key_convolver_enable), false)
+            val baseStatus = if (rate > 0) {
+                ctx.getString(
                     R.string.convolver_processing_rate_status,
                     ConvolverSampleRateFiles.formatKilohertz(rate),
                     selectedImpulseResponse(rate),
                 )
             } else {
-                getString(R.string.convolver_sample_rate_processing_inactive)
+                ctx.getString(R.string.convolver_sample_rate_processing_inactive)
             }
+
+            val irChannels = if (convEnabled) UnifiedPreampManager.getCachedIrChannels(ctx, effectiveRate) else 0
+            processingPreference.summary = if (convEnabled && irChannels == 8) {
+                val liveprogPrefs = PreferenceCache.getPreferences(ctx, Constants.PREF_LIVEPROG)
+                val liveprogEnabled = liveprogPrefs.getBoolean(ctx.getString(R.string.key_liveprog_enable), false)
+                val liveprogFilePath = liveprogPrefs.getString(ctx.getString(R.string.key_liveprog_file), "").orEmpty()
+                val isPaeLinked = if (liveprogEnabled && liveprogFilePath.isNotBlank()) {
+                    val file = File(FileLibraryPreference.createFullPathCompat(ctx, liveprogFilePath))
+                    if (file.isFile) {
+                        val cacheKey = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+                        if (cachedLiveprogAuxKey != cacheKey) {
+                            cachedLiveprogUsesAux = runCatching {
+                                EelParser.hasAuxBusSymbols(file.readText())
+                            }.getOrDefault(false)
+                            cachedLiveprogAuxKey = cacheKey
+                        }
+                        cachedLiveprogUsesAux
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+                val suffix = ctx.getString(
+                    if (isPaeLinked) R.string.convolver_dual8ch_pae_linked
+                    else R.string.convolver_dual8ch_warning_no_pae
+                )
+                "$baseStatus\n$suffix"
+            } else {
+                baseStatus
+            }
+
             val assignmentsSummary = if (count == 0)
-                getString(R.string.convolver_sample_rate_files_summary)
+                ctx.getString(R.string.convolver_sample_rate_files_summary)
             else
-                getString(R.string.convolver_sample_rate_files_count, count)
+                ctx.getString(R.string.convolver_sample_rate_files_count, count)
             assignmentPreference.summary = assignmentsSummary
 
-            val effectiveRate = if (rate > 0) rate else 48000
             loudnessPreference?.summary = renderLoudnessState(
-                UnifiedPreampManager.getIrLoudnessState(requireContext(), effectiveRate)
+                UnifiedPreampManager.getIrLoudnessState(ctx, effectiveRate)
             )
         }
 
@@ -1002,9 +1080,10 @@ class PreferenceGroupFragment : PreferenceFragmentCompat(), KoinComponent {
             context?.sendLocalBroadcast(Intent(Constants.ACTION_PREFERENCES_UPDATED))
         }
         convolverStatusUpdater = null
+        liveprogStatusUpdater = null
         super.onDestroy()
         requireContext().unregisterLocalReceiver(receiver)
-        prefsApp.unregisterOnSharedPreferenceChangeListener(listener)
+        prefsApp.unregisterOnSharedPreferenceChangeListener(listenerApp)
         preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(listener)
     }
 

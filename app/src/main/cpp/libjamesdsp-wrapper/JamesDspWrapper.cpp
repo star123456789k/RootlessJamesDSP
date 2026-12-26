@@ -189,7 +189,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_free(JNIEnv *en
 
     LOGD("JamesDspWrapper::dtor: freeing memory allocated at %lx", (long)self);
 
-    setStdOutHandler(nullptr, nullptr);
+    clearStdOutHandlerIfOwner(wrapper);
 
     JamesDSPFree(dsp);
     free(dsp);

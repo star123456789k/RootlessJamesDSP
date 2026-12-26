@@ -723,6 +723,7 @@ class MainActivity : BaseActivity() {
                         intent.getIntExtra(ProcessorMessage.Param.ConvolverErrorCode.name, 0)
                     )) {
                         ProcessorMessage.ConvolverErrorCode.Corrupted -> R.string.message_irs_corrupt
+                        ProcessorMessage.ConvolverErrorCode.NoFrames -> R.string.message_irs_no_frames
                         ProcessorMessage.ConvolverErrorCode.AdvParamsInvalid -> R.string.message_convolver_advimp_invalid
                         else -> null
                     }?.let {
@@ -740,7 +741,9 @@ class MainActivity : BaseActivity() {
                     if(ret <= 0)
                     {
                         val msg = JamesDspWrapper.eelErrorCodeToString(ret)
-                        makeSnackbar(getString(R.string.message_liveprog_compile_fail) + " ($msg)").show()
+                        val detail = intent.getStringExtra(ProcessorMessage.Param.LiveprogErrorMessage.name)?.trim().orEmpty()
+                        val fullMsg = if (detail.isNotEmpty()) "$msg: $detail" else msg
+                        makeSnackbar(getString(R.string.message_liveprog_compile_fail) + " ($fullMsg)").show()
                     }
                 }
                 else -> {}

@@ -176,12 +176,13 @@ void *convBench(void *arg)
 	pthread_exit(NULL);
 	return 0;
 }
+unsigned int next_pow_2(unsigned int x);
 int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, unsigned int *seg2Len)
 {
 	double tau_s, tau_m;
 	int mflen_best = 256;
 	int num_s, num_m;
-	int latency = jdsp->blockSize;
+	int latency = (int)next_pow_2((unsigned int)(jdsp->blockSize > 0 ? jdsp->blockSize : 64));
 	// Starts as the single-segment type, so a loop that never runs, or a
 	// prediction that is NaN or huge, cannot return an uninitialised value.
 	int type_best = 1, begin_m, end_m;

@@ -136,13 +136,13 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 	}
 	Convolver1DConstructor(jdsp);
 	float **finalImpulse = (float**)malloc(impChannels * sizeof(float*));
-	memset(finalImpulse, 0, impChannels * sizeof(float*));
 	int ret = 1;
 	if (!finalImpulse)
 	{
 		ret = 0;
 		goto bufDeleteAndUnlock;
 	}
+	memset(finalImpulse, 0, impChannels * sizeof(float*));
 	for (unsigned int i = 0; i < impChannels; i++)
 	{
 		float* channelbuf = (float*)malloc(impulseLengthActual * sizeof(float));
@@ -171,8 +171,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = FFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[0], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x2_S_S);
-				jdsp->conv.conv1d2x2_S_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessFFTConvolver2x2;
@@ -189,8 +189,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = FFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[1], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x2_S_S);
-				jdsp->conv.conv1d2x2_S_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessFFTConvolver2x2;
@@ -207,8 +207,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = FFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x4x2_S_S);
-				jdsp->conv.conv1d2x4x2_S_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessFFTConvolver2x4x2;
@@ -264,8 +264,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[0], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x2_T_S);
-				jdsp->conv.conv1d2x2_T_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
@@ -282,8 +282,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[1], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x2_T_S);
-				jdsp->conv.conv1d2x2_T_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
@@ -300,8 +300,8 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
 			if (!ret)
 			{
-				free(jdsp->conv.conv1d2x4x2_T_S);
-				jdsp->conv.conv1d2x4x2_T_S = 0;
+				Convolver1DDestructor(jdsp);
+				ret = 0;
 				goto bufDeleteAndUnlock;
 			}
 			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x4x2;
@@ -342,11 +342,13 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 		}
 	}
 bufDeleteAndUnlock:
-	for (unsigned int i = 0; i < impChannels; i++)
-		if (finalImpulse[i])
-			free(finalImpulse[i]);
 	if (finalImpulse)
+	{
+		for (unsigned int i = 0; i < impChannels; i++)
+			if (finalImpulse[i])
+				free(finalImpulse[i]);
 		free(finalImpulse);
+	}
 	jdsp_unlock(jdsp);
 	if (!ret)
 		return -2;

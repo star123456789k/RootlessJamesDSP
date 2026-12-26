@@ -17,6 +17,7 @@ import me.timschneeberger.rootlessjamesdsp.liveprog.EelListProperty
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelNumberRangeProperty
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.preference.DropDownPreference
+import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.preference.MaterialSeekbarPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.registerLocalReceiver
@@ -121,8 +122,8 @@ class LiveprogParamsFragment : PreferenceFragmentCompat(), NonPersistentDatastor
                     key = prop.key
                     title = prop.description
                     mPrecision = if(prop.handleAsInt()) 0 else 2
-                    setMin(prop.minimum.toFloat())
-                    setMax(prop.maximum.toFloat())
+                    setRange(prop.minimum.toFloat(), prop.maximum.toFloat())
+                    setSeekBarIncrement(prop.step.toFloat())
                     setUpdatesContinuously(false)
                     setShowSeekBarValue(true)
                     setDefaultValue(prop.value)
@@ -175,12 +176,13 @@ class LiveprogParamsFragment : PreferenceFragmentCompat(), NonPersistentDatastor
 
     private fun reload() {
         val newPath = context?.let { ctx ->
-            ctx.getExternalFilesDir(null)!!.absolutePath + "/" + PreferenceCache.uncachedGet(
+            val raw = PreferenceCache.uncachedGet(
                 ctx,
                 Constants.PREF_LIVEPROG,
                 R.string.key_liveprog_file,
                 ""
             )
+            if (raw.isBlank()) null else FileLibraryPreference.createFullPathCompat(ctx, raw)
         }
 
         if(newPath != eelParser.path && newPath != null) {

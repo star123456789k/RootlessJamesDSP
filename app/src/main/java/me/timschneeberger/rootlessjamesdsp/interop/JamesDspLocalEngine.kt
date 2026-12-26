@@ -46,6 +46,15 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     @Volatile
     private var lastLoadedConvolver: LoadedConvolverKey? = null
 
+    private data class LoadedLiveprogKey(
+        val enable: Boolean,
+        val name: String,
+        val script: String,
+    )
+
+    @Volatile
+    private var lastLoadedLiveprog: LoadedLiveprogKey? = null
+
     /** Выполняет [block] с живым handle под read-lock; null после close(). */
     private inline fun <T> withNativeHandle(crossinline block: (JamesDspHandle) -> T): T? {
         if (handleClosed) return null
@@ -115,6 +124,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         }
         super.sampleRate = newSampleRate
         lastLoadedConvolver = null
+        lastLoadedLiveprog = null
         resetAppliedEffectState()
         clearCache()
         syncWithPreferences()
@@ -156,6 +166,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
             handle = 0
             handleClosed = true
             lastLoadedConvolver = null
+            lastLoadedLiveprog = null
             resetAppliedEffectState()
             if (oldHandle != 0L) {
                 JamesDspWrapper.free(oldHandle)
@@ -488,7 +499,17 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
     }
 
     override fun setLiveprogInternal(enable: Boolean, name: String, script: String): Boolean {
-        return withNativeHandleExclusive { JamesDspWrapper.setLiveprog(it, enable, name, script) } ?: false
+        val key = if (enable) LoadedLiveprogKey(true, name, script) else LoadedLiveprogKey(false, "", "")
+        if (lastLoadedLiveprog == key) {
+            return true
+        }
+        val ok = withNativeHandleExclusive { JamesDspWrapper.setLiveprog(it, enable, name, script) } ?: false
+        lastLoadedLiveprog = when {
+            ok -> key
+            !enable -> LoadedLiveprogKey(false, "", "")
+            else -> null
+        }
+        return ok
     }
 
     override fun setLiveprogBeforeConvolver(enable: Boolean): Boolean {

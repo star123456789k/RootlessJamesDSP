@@ -6,6 +6,7 @@ import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 open class EelNumberRangeProperty<T:Number>(
     key: String,
@@ -60,9 +61,9 @@ open class EelNumberRangeProperty<T:Number>(
     }
 
     override fun valueAsString() = if(handleAsInt()) {
-        value.toInt().toString()
+        value.toDouble().roundToInt().toString()
     } else {
-        "%.2f".format(Locale.ROOT, value)
+        "%.2f".format(Locale.ROOT, value.toDouble())
     }
 
     override fun manipulateProperty(contents: String): String? {
@@ -126,7 +127,7 @@ open class EelNumberRangeProperty<T:Number>(
                     current,
                     min.toFloat(),
                     max.toFloat(),
-                    step.toFloatOrNull() ?: 0.1
+                    step.toFloatOrNull() ?: 0.1f
                 ).also { Timber.d("Found number range property: $it") }
             } catch (ex: NumberFormatException) {
                 Timber.e("Failed to parse number range parameter (key=$key)")

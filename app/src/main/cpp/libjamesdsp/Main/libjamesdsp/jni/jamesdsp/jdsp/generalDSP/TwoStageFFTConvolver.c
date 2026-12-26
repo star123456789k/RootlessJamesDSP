@@ -34,11 +34,17 @@ void TwoStageFFTConvolver2x4x2Init(TwoStageFFTConvolver2x4x2 *conv)
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
 	conv->_tailOutput0[0] = 0;
+	conv->_tailOutput0[1] = 0;
 	conv->_tailPrecalculated0[0] = 0;
+	conv->_tailPrecalculated0[1] = 0;
 	conv->_tailOutput[0] = 0;
+	conv->_tailOutput[1] = 0;
 	conv->_tailInput[0] = 0;
+	conv->_tailInput[1] = 0;
 	conv->_tailPrecalculated[0] = 0;
+	conv->_tailPrecalculated[1] = 0;
 	conv->_backgroundProcessingInput[0] = 0;
+	conv->_backgroundProcessingInput[1] = 0;
 #ifdef THREAD
 	conv->shared_info.state = NOTHING;
 #endif
@@ -53,11 +59,17 @@ void TwoStageFFTConvolver2x2Init(TwoStageFFTConvolver2x2 *conv)
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
 	conv->_tailOutput0[0] = 0;
+	conv->_tailOutput0[1] = 0;
 	conv->_tailPrecalculated0[0] = 0;
+	conv->_tailPrecalculated0[1] = 0;
 	conv->_tailOutput[0] = 0;
+	conv->_tailOutput[1] = 0;
 	conv->_tailInput[0] = 0;
+	conv->_tailInput[1] = 0;
 	conv->_tailPrecalculated[0] = 0;
+	conv->_tailPrecalculated[1] = 0;
 	conv->_backgroundProcessingInput[0] = 0;
+	conv->_backgroundProcessingInput[1] = 0;
 #ifdef THREAD
 	conv->shared_info.state = NOTHING;
 #endif
@@ -72,10 +84,14 @@ void TwoStageFFTConvolver1x2Init(TwoStageFFTConvolver1x2 *conv)
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
 	conv->_tailOutput0[0] = 0;
+	conv->_tailOutput0[1] = 0;
 	conv->_tailPrecalculated0[0] = 0;
+	conv->_tailPrecalculated0[1] = 0;
 	conv->_tailOutput[0] = 0;
+	conv->_tailOutput[1] = 0;
 	conv->_tailInput = 0;
 	conv->_tailPrecalculated[0] = 0;
+	conv->_tailPrecalculated[1] = 0;
 	conv->_backgroundProcessingInput = 0;
 #ifdef THREAD
 	conv->shared_info.state = NOTHING;
@@ -537,41 +553,47 @@ void TwoStageFFTConvolver2x4x2Free(TwoStageFFTConvolver2x4x2 *conv)
 		FFTConvolver2x4x2Free(&conv->_headConvolver);
 	if (conv->_tailConvolver0.bit)
 		FFTConvolver2x4x2Free(&conv->_tailConvolver0);
-	if (conv->_tailOutput0[0])
+	if (conv->_tailOutput0[0] || conv->_tailOutput0[1])
 	{
 		free(conv->_tailOutput0[0]);
 		free(conv->_tailOutput0[1]);
 		conv->_tailOutput0[0] = 0;
+		conv->_tailOutput0[1] = 0;
 	}
-	if (conv->_tailPrecalculated0[0])
+	if (conv->_tailPrecalculated0[0] || conv->_tailPrecalculated0[1])
 	{
 		free(conv->_tailPrecalculated0[0]);
 		free(conv->_tailPrecalculated0[1]);
 		conv->_tailPrecalculated0[0] = 0;
+		conv->_tailPrecalculated0[1] = 0;
 	}
-	if (conv->_tailOutput[0])
+	if (conv->_tailOutput[0] || conv->_tailOutput[1])
 	{
 		free(conv->_tailOutput[0]);
 		free(conv->_tailOutput[1]);
 		conv->_tailOutput[0] = 0;
+		conv->_tailOutput[1] = 0;
 	}
-	if (conv->_tailPrecalculated[0])
+	if (conv->_tailPrecalculated[0] || conv->_tailPrecalculated[1])
 	{
 		free(conv->_tailPrecalculated[0]);
 		free(conv->_tailPrecalculated[1]);
 		conv->_tailPrecalculated[0] = 0;
+		conv->_tailPrecalculated[1] = 0;
 	}
-	if (conv->_tailInput[0])
+	if (conv->_tailInput[0] || conv->_tailInput[1])
 	{
 		free(conv->_tailInput[0]);
 		free(conv->_tailInput[1]);
 		conv->_tailInput[0] = 0;
+		conv->_tailInput[1] = 0;
 	}
-	if (conv->_backgroundProcessingInput[0])
+	if (conv->_backgroundProcessingInput[0] || conv->_backgroundProcessingInput[1])
 	{
 		free(conv->_backgroundProcessingInput[0]);
 		free(conv->_backgroundProcessingInput[1]);
 		conv->_backgroundProcessingInput[0] = 0;
+		conv->_backgroundProcessingInput[1] = 0;
 	}
 	if (conv->_tailConvolver.bit)
 	FFTConvolver2x4x2Free(&conv->_tailConvolver);
@@ -599,41 +621,47 @@ void TwoStageFFTConvolver2x2Free(TwoStageFFTConvolver2x2 *conv)
 		FFTConvolver2x2Free(&conv->_headConvolver);
 	if (conv->_tailConvolver0.bit)
 		FFTConvolver2x2Free(&conv->_tailConvolver0);
-	if (conv->_tailOutput0[0])
+	if (conv->_tailOutput0[0] || conv->_tailOutput0[1])
 	{
 		free(conv->_tailOutput0[0]);
 		free(conv->_tailOutput0[1]);
 		conv->_tailOutput0[0] = 0;
+		conv->_tailOutput0[1] = 0;
 	}
-	if (conv->_tailPrecalculated0[0])
+	if (conv->_tailPrecalculated0[0] || conv->_tailPrecalculated0[1])
 	{
 		free(conv->_tailPrecalculated0[0]);
 		free(conv->_tailPrecalculated0[1]);
 		conv->_tailPrecalculated0[0] = 0;
+		conv->_tailPrecalculated0[1] = 0;
 	}
-	if (conv->_tailOutput[0])
+	if (conv->_tailOutput[0] || conv->_tailOutput[1])
 	{
 		free(conv->_tailOutput[0]);
 		free(conv->_tailOutput[1]);
 		conv->_tailOutput[0] = 0;
+		conv->_tailOutput[1] = 0;
 	}
-	if (conv->_tailPrecalculated[0])
+	if (conv->_tailPrecalculated[0] || conv->_tailPrecalculated[1])
 	{
 		free(conv->_tailPrecalculated[0]);
 		free(conv->_tailPrecalculated[1]);
 		conv->_tailPrecalculated[0] = 0;
+		conv->_tailPrecalculated[1] = 0;
 	}
-	if (conv->_tailInput[0])
+	if (conv->_tailInput[0] || conv->_tailInput[1])
 	{
 		free(conv->_tailInput[0]);
 		free(conv->_tailInput[1]);
 		conv->_tailInput[0] = 0;
+		conv->_tailInput[1] = 0;
 	}
-	if (conv->_backgroundProcessingInput[0])
+	if (conv->_backgroundProcessingInput[0] || conv->_backgroundProcessingInput[1])
 	{
 		free(conv->_backgroundProcessingInput[0]);
 		free(conv->_backgroundProcessingInput[1]);
 		conv->_backgroundProcessingInput[0] = 0;
+		conv->_backgroundProcessingInput[1] = 0;
 	}
 	if (conv->_tailConvolver.bit)
 		FFTConvolver2x2Free(&conv->_tailConvolver);
@@ -661,29 +689,33 @@ void TwoStageFFTConvolver1x2Free(TwoStageFFTConvolver1x2 *conv)
 		FFTConvolver1x2Free(&conv->_headConvolver);
 	if (conv->_tailConvolver0.bit)
 		FFTConvolver1x2Free(&conv->_tailConvolver0);
-	if (conv->_tailOutput0[0])
+	if (conv->_tailOutput0[0] || conv->_tailOutput0[1])
 	{
 		free(conv->_tailOutput0[0]);
 		free(conv->_tailOutput0[1]);
 		conv->_tailOutput0[0] = 0;
+		conv->_tailOutput0[1] = 0;
 	}
-	if (conv->_tailPrecalculated0[0])
+	if (conv->_tailPrecalculated0[0] || conv->_tailPrecalculated0[1])
 	{
 		free(conv->_tailPrecalculated0[0]);
 		free(conv->_tailPrecalculated0[1]);
 		conv->_tailPrecalculated0[0] = 0;
+		conv->_tailPrecalculated0[1] = 0;
 	}
-	if (conv->_tailOutput[0])
+	if (conv->_tailOutput[0] || conv->_tailOutput[1])
 	{
 		free(conv->_tailOutput[0]);
 		free(conv->_tailOutput[1]);
 		conv->_tailOutput[0] = 0;
+		conv->_tailOutput[1] = 0;
 	}
-	if (conv->_tailPrecalculated[0])
+	if (conv->_tailPrecalculated[0] || conv->_tailPrecalculated[1])
 	{
 		free(conv->_tailPrecalculated[0]);
 		free(conv->_tailPrecalculated[1]);
 		conv->_tailPrecalculated[0] = 0;
+		conv->_tailPrecalculated[1] = 0;
 	}
 	if (conv->_tailInput)
 	{
@@ -729,24 +761,46 @@ int TwoStageFFTConvolver1x1LoadImpulseResponse(TwoStageFFTConvolver1x1 *conv, un
 	if (conv->_tailBlockSize > 524288)
 		conv->_tailBlockSize = 524288;
 	const unsigned int headIrLen = min(irLen, conv->_tailBlockSize);
-	FFTConvolver1x1LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, ir, headIrLen);
+	if (!FFTConvolver1x1LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, ir, headIrLen))
+	{
+		TwoStageFFTConvolver1x1Free(conv);
+		return 0;
+	}
 	if (irLen > conv->_tailBlockSize)
 	{
 		const unsigned int conv1IrLen = min(irLen - conv->_tailBlockSize, conv->_tailBlockSize);
-		FFTConvolver1x1LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, ir + conv->_tailBlockSize, conv1IrLen);
+		if (!FFTConvolver1x1LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, ir + conv->_tailBlockSize, conv1IrLen))
+		{
+			TwoStageFFTConvolver1x1Free(conv);
+			return 0;
+		}
 		conv->_tailOutput0 = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0 = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput0 || !conv->_tailPrecalculated0)
+		{
+			TwoStageFFTConvolver1x1Free(conv);
+			return 0;
+		}
 		memset(conv->_tailPrecalculated0, 0, conv->_tailBlockSize * sizeof(float));
 	}
 	if (irLen > 2 * conv->_tailBlockSize)
 	{
 		const unsigned int tailIrLen = irLen - (2 * conv->_tailBlockSize);
-		FFTConvolver1x1LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, ir + (2 * conv->_tailBlockSize), tailIrLen);
+		if (!FFTConvolver1x1LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, ir + (2 * conv->_tailBlockSize), tailIrLen))
+		{
+			TwoStageFFTConvolver1x1Free(conv);
+			return 0;
+		}
 		conv->_tailOutput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput, 0, conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailPrecalculated, 0, conv->_tailBlockSize * sizeof(float));
 		conv->_backgroundProcessingInput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput || !conv->_tailPrecalculated || !conv->_backgroundProcessingInput)
+		{
+			TwoStageFFTConvolver1x1Free(conv);
+			return 0;
+		}
+		memset(conv->_tailOutput, 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailPrecalculated, 0, conv->_tailBlockSize * sizeof(float));
 #ifdef THREAD
 		thread_init1x1(conv);
 #endif
@@ -754,6 +808,11 @@ int TwoStageFFTConvolver1x1LoadImpulseResponse(TwoStageFFTConvolver1x1 *conv, un
 	if (conv->_tailPrecalculated0 || conv->_tailPrecalculated)
 	{
 		conv->_tailInput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailInput)
+		{
+			TwoStageFFTConvolver1x1Free(conv);
+			return 0;
+		}
 	}
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
@@ -787,32 +846,54 @@ int TwoStageFFTConvolver2x4x2LoadImpulseResponse(TwoStageFFTConvolver2x4x2 *conv
 	if (conv->_tailBlockSize > 524288)
 		conv->_tailBlockSize = 524288;
 	const unsigned int headIrLen = min(irLen, conv->_tailBlockSize);
-	FFTConvolver2x4x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irLL, irLR, irRL, irRR, headIrLen);
+	if (!FFTConvolver2x4x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irLL, irLR, irRL, irRR, headIrLen))
+	{
+		TwoStageFFTConvolver2x4x2Free(conv);
+		return 0;
+	}
 	if (irLen > conv->_tailBlockSize)
 	{
 		const unsigned int conv1IrLen = min(irLen - conv->_tailBlockSize, conv->_tailBlockSize);
-		FFTConvolver2x4x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irLL + conv->_tailBlockSize, irLR + conv->_tailBlockSize, irRL + conv->_tailBlockSize, irRR + conv->_tailBlockSize, conv1IrLen);
+		if (!FFTConvolver2x4x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irLL + conv->_tailBlockSize, irLR + conv->_tailBlockSize, irRL + conv->_tailBlockSize, irRR + conv->_tailBlockSize, conv1IrLen))
+		{
+			TwoStageFFTConvolver2x4x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput0[0] || !conv->_tailOutput0[1] || !conv->_tailPrecalculated0[0] || !conv->_tailPrecalculated0[1])
+		{
+			TwoStageFFTConvolver2x4x2Free(conv);
+			return 0;
+		}
 		memset(conv->_tailPrecalculated0[0], 0, conv->_tailBlockSize * sizeof(float));
 		memset(conv->_tailPrecalculated0[1], 0, conv->_tailBlockSize * sizeof(float));
 	}
 	if (irLen > 2 * conv->_tailBlockSize)
 	{
 		const unsigned int tailIrLen = irLen - (2 * conv->_tailBlockSize);
-		FFTConvolver2x4x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irLL + (2 * conv->_tailBlockSize), irLR + (2 * conv->_tailBlockSize), irRL + (2 * conv->_tailBlockSize), irRR + (2 * conv->_tailBlockSize), tailIrLen);
+		if (!FFTConvolver2x4x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irLL + (2 * conv->_tailBlockSize), irLR + (2 * conv->_tailBlockSize), irRL + (2 * conv->_tailBlockSize), irRR + (2 * conv->_tailBlockSize), tailIrLen))
+		{
+			TwoStageFFTConvolver2x4x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailPrecalculated[0], 0, conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailPrecalculated[1], 0, conv->_tailBlockSize * sizeof(float));
 		conv->_backgroundProcessingInput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_backgroundProcessingInput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput[0] || !conv->_tailOutput[1] || !conv->_tailPrecalculated[0] || !conv->_tailPrecalculated[1] || !conv->_backgroundProcessingInput[0] || !conv->_backgroundProcessingInput[1])
+		{
+			TwoStageFFTConvolver2x4x2Free(conv);
+			return 0;
+		}
+		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailPrecalculated[0], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailPrecalculated[1], 0, conv->_tailBlockSize * sizeof(float));
 #ifdef THREAD
 		thread_init2x4x2(conv);
 #endif
@@ -821,6 +902,11 @@ int TwoStageFFTConvolver2x4x2LoadImpulseResponse(TwoStageFFTConvolver2x4x2 *conv
 	{
 		conv->_tailInput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailInput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailInput[0] || !conv->_tailInput[1])
+		{
+			TwoStageFFTConvolver2x4x2Free(conv);
+			return 0;
+		}
 	}
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
@@ -854,32 +940,54 @@ int TwoStageFFTConvolver2x2LoadImpulseResponse(TwoStageFFTConvolver2x2 *conv, un
 	if (conv->_tailBlockSize > 524288)
 		conv->_tailBlockSize = 524288;
 	const unsigned int headIrLen = min(irLen, conv->_tailBlockSize);
-	FFTConvolver2x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irL, irR, headIrLen);
+	if (!FFTConvolver2x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irL, irR, headIrLen))
+	{
+		TwoStageFFTConvolver2x2Free(conv);
+		return 0;
+	}
 	if (irLen > conv->_tailBlockSize)
 	{
 		const unsigned int conv1IrLen = min(irLen - conv->_tailBlockSize, conv->_tailBlockSize);
-		FFTConvolver2x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irL + conv->_tailBlockSize, irR + conv->_tailBlockSize, conv1IrLen);
+		if (!FFTConvolver2x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irL + conv->_tailBlockSize, irR + conv->_tailBlockSize, conv1IrLen))
+		{
+			TwoStageFFTConvolver2x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput0[0] || !conv->_tailOutput0[1] || !conv->_tailPrecalculated0[0] || !conv->_tailPrecalculated0[1])
+		{
+			TwoStageFFTConvolver2x2Free(conv);
+			return 0;
+		}
 		memset(conv->_tailPrecalculated0[0], 0, conv->_tailBlockSize * sizeof(float));
 		memset(conv->_tailPrecalculated0[1], 0, conv->_tailBlockSize * sizeof(float));
 	}
 	if (irLen > 2 * conv->_tailBlockSize)
 	{
 		const unsigned int tailIrLen = irLen - (2 * conv->_tailBlockSize);
-		FFTConvolver2x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irL + (2 * conv->_tailBlockSize), irR + (2 * conv->_tailBlockSize), tailIrLen);
+		if (!FFTConvolver2x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irL + (2 * conv->_tailBlockSize), irR + (2 * conv->_tailBlockSize), tailIrLen))
+		{
+			TwoStageFFTConvolver2x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailPrecalculated[0], 0, conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailPrecalculated[1], 0, conv->_tailBlockSize * sizeof(float));
 		conv->_backgroundProcessingInput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_backgroundProcessingInput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput[0] || !conv->_tailOutput[1] || !conv->_tailPrecalculated[0] || !conv->_tailPrecalculated[1] || !conv->_backgroundProcessingInput[0] || !conv->_backgroundProcessingInput[1])
+		{
+			TwoStageFFTConvolver2x2Free(conv);
+			return 0;
+		}
+		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailPrecalculated[0], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailPrecalculated[1], 0, conv->_tailBlockSize * sizeof(float));
 #ifdef THREAD
 		thread_init2x2(conv);
 #endif
@@ -888,6 +996,11 @@ int TwoStageFFTConvolver2x2LoadImpulseResponse(TwoStageFFTConvolver2x2 *conv, un
 	{
 		conv->_tailInput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailInput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailInput[0] || !conv->_tailInput[1])
+		{
+			TwoStageFFTConvolver2x2Free(conv);
+			return 0;
+		}
 	}
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
@@ -921,37 +1034,66 @@ int TwoStageFFTConvolver1x2LoadImpulseResponse(TwoStageFFTConvolver1x2 *conv, un
 	if (conv->_tailBlockSize > 524288)
 		conv->_tailBlockSize = 524288;
 	const unsigned int headIrLen = min(irLen, conv->_tailBlockSize);
-	FFTConvolver1x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irL, irR, headIrLen);
+	if (!FFTConvolver1x2LoadImpulseResponse(&conv->_headConvolver, conv->_headBlockSize, irL, irR, headIrLen))
+	{
+		TwoStageFFTConvolver1x2Free(conv);
+		return 0;
+	}
 	if (irLen > conv->_tailBlockSize)
 	{
 		const unsigned int conv1IrLen = min(irLen - conv->_tailBlockSize, conv->_tailBlockSize);
-		FFTConvolver1x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irL + conv->_tailBlockSize, irR + conv->_tailBlockSize, conv1IrLen);
+		if (!FFTConvolver1x2LoadImpulseResponse(&conv->_tailConvolver0, conv->_headBlockSize, irL + conv->_tailBlockSize, irR + conv->_tailBlockSize, conv1IrLen))
+		{
+			TwoStageFFTConvolver1x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated0[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput0[0] || !conv->_tailOutput0[1] || !conv->_tailPrecalculated0[0] || !conv->_tailPrecalculated0[1])
+		{
+			TwoStageFFTConvolver1x2Free(conv);
+			return 0;
+		}
 		memset(conv->_tailPrecalculated0[0], 0, conv->_tailBlockSize * sizeof(float));
 		memset(conv->_tailPrecalculated0[1], 0, conv->_tailBlockSize * sizeof(float));
 	}
 	if (irLen > 2 * conv->_tailBlockSize)
 	{
 		const unsigned int tailIrLen = irLen - (2 * conv->_tailBlockSize);
-		FFTConvolver1x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irL + (2 * conv->_tailBlockSize), irR + (2 * conv->_tailBlockSize), tailIrLen);
+		if (!FFTConvolver1x2LoadImpulseResponse(&conv->_tailConvolver, conv->_tailBlockSize, irL + (2 * conv->_tailBlockSize), irR + (2 * conv->_tailBlockSize), tailIrLen))
+		{
+			TwoStageFFTConvolver1x2Free(conv);
+			return 0;
+		}
 		conv->_tailOutput[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailOutput[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
-		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[0] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 		conv->_tailPrecalculated[1] = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		conv->_backgroundProcessingInput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailOutput[0] || !conv->_tailOutput[1] || !conv->_tailPrecalculated[0] || !conv->_tailPrecalculated[1] || !conv->_backgroundProcessingInput)
+		{
+			TwoStageFFTConvolver1x2Free(conv);
+			return 0;
+		}
+		memset(conv->_tailOutput[0], 0, conv->_tailBlockSize * sizeof(float));
+		memset(conv->_tailOutput[1], 0, conv->_tailBlockSize * sizeof(float));
 		memset(conv->_tailPrecalculated[0], 0, conv->_tailBlockSize * sizeof(float));
 		memset(conv->_tailPrecalculated[1], 0, conv->_tailBlockSize * sizeof(float));
-		conv->_backgroundProcessingInput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
 #ifdef THREAD
 		thread_init1x2(conv);
 #endif
 	}
 	if (conv->_tailPrecalculated0[0] || conv->_tailPrecalculated[0])
+	{
 		conv->_tailInput = (float*)malloc(conv->_tailBlockSize * sizeof(float));
+		if (!conv->_tailInput)
+		{
+			TwoStageFFTConvolver1x2Free(conv);
+			return 0;
+		}
+	}
 	conv->_tailInputFill = 0;
 	conv->_precalculatedPos = 0;
 	return 1;

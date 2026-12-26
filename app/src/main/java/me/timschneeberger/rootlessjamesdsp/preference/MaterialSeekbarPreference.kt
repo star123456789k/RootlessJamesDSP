@@ -25,7 +25,6 @@ import kotlin.math.roundToInt
 import kotlin.math.log10
 import kotlin.math.pow
 
-// TODO stepValue is broken in recyclerview!!!
 class MaterialSeekbarPreference : Preference {
     var mSeekBarValue/* synthetic access */ = 0f
     var mMin/* synthetic access */ = 0f
@@ -209,12 +208,7 @@ class MaterialSeekbarPreference : Preference {
     ) : this(context, null)
 
     private fun validateValue(value: Float): Float {
-        if (mSeekBarIncrement > 0 && !valueLandsOnTick(value)) {
-            val newValue = mSeekBarIncrement * ((value / mSeekBarIncrement).roundToInt())
-            Timber.w("setValueInternal: value corrected $value to $newValue")
-            return newValue
-        }
-        return value
+        return snapToStep(value, mMin, mMax, mSeekBarIncrement)
     }
 
     override fun onBindViewHolder(holder: PreferenceViewHolder) {
@@ -234,27 +228,34 @@ class MaterialSeekbarPreference : Preference {
             mSeekBarValueTextView = null
         }
 
+        // Clear listeners and stepSize before reconfiguring recycled Slider bounds/values.
         mSeekBar.clearOnChangeListeners()
         mSeekBar.clearOnSliderTouchListeners()
-        mSeekBar.addOnChangeListener(mSeekBarChangeListener)
-        mSeekBar.addOnSliderTouchListener(mSeekBarTouchListener)
-        if (mIsLogarithmic) {
-            mSeekBar.valueFrom = 0f
-            mSeekBar.valueTo = LOG_STEPS
-            mSeekBar.stepSize = 0f
-            mSeekBar.value = realToSlider(mSeekBarValue)
-        } else {
-            mSeekBar.valueFrom = mMin
-            mSeekBar.valueTo = mMax
-            // Ignore: If the increment is not zero, use that. Otherwise, use the default mKeyProgressIncrement
-            // in AbsSeekBar when it's zero. This default increment value is set by AbsSeekBar
-            // after calling setMax. That's why it's important to call setKeyProgressIncrement after
-            // calling setMax() since setMax() can change the increment value.
-            mSeekBar.stepSize = mSeekBarIncrement
-            mSeekBar.value = validateValue(mSeekBarValue)
+        mSeekBar.stepSize = 0f
+
+        val targetFrom = if (mIsLogarithmic) 0f else mMin
+        val targetTo = if (mIsLogarithmic) LOG_STEPS else mMax
+        if (targetTo > targetFrom) {
+            if (targetFrom >= mSeekBar.valueTo) {
+                mSeekBar.valueTo = targetTo
+                mSeekBar.valueFrom = targetFrom
+            } else {
+                mSeekBar.valueFrom = targetFrom
+                mSeekBar.valueTo = targetTo
+            }
+
+            if (mIsLogarithmic) {
+                mSeekBar.value = realToSlider(mSeekBarValue).coerceIn(0f, LOG_STEPS)
+            } else {
+                val validStep = if (isStepValidForRange(mMin, mMax, mSeekBarIncrement)) mSeekBarIncrement else 0f
+                mSeekBar.stepSize = validStep
+                mSeekBar.value = snapToStep(mSeekBarValue, mMin, mMax, validStep)
+            }
         }
         updateLabelValue(mSeekBarValue)
         mSeekBar.isEnabled = isEnabled
+        mSeekBar.addOnChangeListener(mSeekBarChangeListener)
+        mSeekBar.addOnSliderTouchListener(mSeekBarTouchListener)
 
         this.setOnPreferenceClickListener {
             if (mDualScale) {
@@ -274,14 +275,18 @@ class MaterialSeekbarPreference : Preference {
                         // Interpret input as dB, convert to %
                         var pctVal = dbToPct(dbVal.toFloat())
                         pctVal = pctVal.coerceIn(mMin, mMax)
-                        if(mSeekBar.stepSize <= 0 || valueLandsOnTick(pctVal)) {
+                        val step = mSeekBar.stepSize
+                        if(step <= 0f || valueLandsOnTick(pctVal)) {
                             setValue(pctVal)
                         }
-                        else {
+                        else if (isIntegerStep(step)) {
                             context.toast(
-                                context.getString(R.string.slider_dialog_step_error, mSeekBar.stepSize.roundToInt()),
+                                context.getString(R.string.slider_dialog_step_error, step.roundToInt()),
                                 false
                             )
+                        }
+                        else {
+                            setValue(snapToStep(pctVal, mMin, mMax, step))
                         }
                     }
                     catch (ex: Exception) {
@@ -304,14 +309,19 @@ class MaterialSeekbarPreference : Preference {
                 ) {
                     it ?: return@showInputAlert
                     try {
-                        if(mSeekBar.stepSize <= 0 || valueLandsOnTick(it.toFloat())) {
-                            setValue(it.toFloat())
+                        val parsed = it.toFloat()
+                        val step = mSeekBar.stepSize
+                        if(step <= 0f || valueLandsOnTick(parsed)) {
+                            setValue(parsed)
                         }
-                        else {
+                        else if (isIntegerStep(step)) {
                             context.toast(
-                                context.getString(R.string.slider_dialog_step_error, mSeekBar.stepSize.roundToInt()),
+                                context.getString(R.string.slider_dialog_step_error, step.roundToInt()),
                                 false
                             )
+                        }
+                        else {
+                            setValue(snapToStep(parsed, mMin, mMax, step))
                         }
                     }
                     catch (ex: Exception) {
@@ -364,6 +374,26 @@ class MaterialSeekbarPreference : Preference {
         }
         if (min != mMin) {
             mMin = min
+            notifyChanged()
+        }
+    }
+
+    /**
+     * Atomically updates both bounds so setting a range above the previous max
+     * (for example 150..600 when default max is 100) does not clamp [min].
+     */
+    fun setRange(min: Float, max: Float) {
+        val (safeMin, safeMax) = if (min <= max) min to max else max to min
+        val changed = safeMin != mMin || safeMax != mMax
+        mMin = safeMin
+        mMax = safeMax
+        if (mSeekBarIncrement > 0f) {
+            mSeekBarIncrement = min(mMax - mMin, mSeekBarIncrement)
+        }
+        val clampedValue = mSeekBarValue.coerceIn(mMin, mMax)
+        val valueChanged = clampedValue != mSeekBarValue
+        mSeekBarValue = clampedValue
+        if (changed || valueChanged) {
             notifyChanged()
         }
     }
@@ -492,10 +522,6 @@ class MaterialSeekbarPreference : Preference {
         }
 
         seekBarValue = validateValue(seekBarValue)
-        if (mSeekBarIncrement > 0 && !valueLandsOnTick(seekBarValue)) {
-            seekBarValue = mSeekBarIncrement * ((seekBarValue / mSeekBarIncrement).roundToInt())
-            Timber.w("setValueInternal: value corrected $_seekBarValue to $seekBarValue")
-        }
 
         if (seekBarValue != mSeekBarValue) {
             mSeekBarValue = seekBarValue
@@ -590,6 +616,7 @@ class MaterialSeekbarPreference : Preference {
     }
 
     private fun valueLandsOnTick(value: Float): Boolean {
+        if (!value.isFinite() || !mSeekBarIncrement.isFinite() || mSeekBarIncrement <= 0f) return true
         // Check that the value is a multiple of stepSize given the offset of valueFrom.
         return isMultipleOfStepSize(value - mMin)
     }
@@ -602,5 +629,40 @@ class MaterialSeekbarPreference : Preference {
 
         // If the result is a whole number, it means the value is a multiple of stepSize.
         return abs(result.roundToInt() - result) < 1.0E-4
+    }
+
+    companion object {
+        private const val STEP_EPSILON = 1.0E-4
+
+        internal fun isIntegerStep(step: Float): Boolean {
+            if (!step.isFinite() || step < 1f) return false
+            return abs(step - step.roundToInt().toFloat()) < STEP_EPSILON
+        }
+
+        internal fun isStepValidForRange(minVal: Float, maxVal: Float, step: Float): Boolean {
+            if (!minVal.isFinite() || !maxVal.isFinite() || !step.isFinite()) return false
+            if (step <= 0f || maxVal <= minVal) return false
+            val steps = BigDecimal(maxVal.toString())
+                .subtract(BigDecimal(minVal.toString()))
+                .divide(BigDecimal(step.toString()), MathContext.DECIMAL64)
+                .toDouble()
+            return steps.isFinite() && steps >= 1.0 && abs(steps.roundToInt() - steps) < STEP_EPSILON
+        }
+
+        internal fun snapToStep(value: Float, minVal: Float, maxVal: Float, step: Float): Float {
+            if (!minVal.isFinite() || !maxVal.isFinite()) return 0f
+            val (safeMin, safeMax) = if (minVal <= maxVal) minVal to maxVal else maxVal to minVal
+            val clamped = if (value.isFinite()) value.coerceIn(safeMin, safeMax) else safeMin
+            if (!step.isFinite() || step <= 0f) return clamped
+
+            val minBd = BigDecimal(safeMin.toString())
+            val stepBd = BigDecimal(step.toString())
+            val steps = BigDecimal(clamped.toString())
+                .subtract(minBd)
+                .divide(stepBd, MathContext.DECIMAL64)
+                .toDouble()
+                .roundToInt()
+            return minBd.add(stepBd.multiply(BigDecimal(steps))).toFloat().coerceIn(safeMin, safeMax)
+        }
     }
 }

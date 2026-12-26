@@ -109,49 +109,53 @@ int LiveProgStringParser(JamesDSPLib *jdsp, char *eelCode)
 {
 	jdsp_lock(jdsp);
 	long long strLen = (long long)strlen(eelCode);
-	const char *initSegment = strstr(eelCode, "@init");
-	if (!initSegment)
+	const char *initTag = strstr(eelCode, "@init");
+	if (!initTag)
 	{
 		jdsp_unlock(jdsp);
 		return 0;
 	}
-	else
-		initSegment += 6;
-	const char *processSegment = strstr(eelCode, "@sample");
-	if (!processSegment)
+	const char *sampleTag = strstr(eelCode, "@sample");
+	if (!sampleTag)
 	{
 		jdsp_unlock(jdsp);
 		return -2;
 	}
-	else
-		processSegment += 8;
-	char *codeTextInit = (char*)malloc(strLen * sizeof(char));
-	char *codeTextProcess = (char*)malloc(strLen * sizeof(char));
-	memset(codeTextInit, 0, strLen * sizeof(char));
-	memset(codeTextProcess, 0, strLen * sizeof(char));
-	int errorMsg = 1;
-	if (initSegment && processSegment)
+
+	const char *initStart = initTag + 5;
+	if (*initStart == '\r') initStart++;
+	if (*initStart == '\n') initStart++;
+
+	const char *sampleStart = sampleTag + 7;
+	if (*sampleStart == '\r') sampleStart++;
+	if (*sampleStart == '\n') sampleStart++;
+
+	char *codeTextInit = (char*)calloc((size_t)strLen + 1, sizeof(char));
+	char *codeTextProcess = (char*)calloc((size_t)strLen + 1, sizeof(char));
+	if (!codeTextInit || !codeTextProcess)
 	{
-		if (initSegment < processSegment)
-		{
-			long long cpyLen = processSegment - initSegment - (8 + 1);
-			if (cpyLen > 0)
-				strncpy(codeTextInit, initSegment, cpyLen);
-			if (processSegment - eelCode < strLen)
-			{
-				strcpy(codeTextProcess, processSegment);
-			}
-			errorMsg = LiveProgLoadCode(jdsp, codeTextInit, codeTextProcess);
-		}
-		else
-		{
-			strcpy(codeTextInit, initSegment);
-			long long cpyLen = initSegment - processSegment - (6 + 1);
-			if (cpyLen > 0)
-				strncpy(codeTextProcess, processSegment, cpyLen);
-			errorMsg = LiveProgLoadCode(jdsp, codeTextInit, codeTextProcess);
-		}
+		free(codeTextInit);
+		free(codeTextProcess);
+		jdsp_unlock(jdsp);
+		return -1;
 	}
+
+	int errorMsg = 1;
+	if (initTag < sampleTag)
+	{
+		long long initLen = sampleTag - initStart;
+		if (initLen > 0)
+			memcpy(codeTextInit, initStart, (size_t)initLen);
+		strcpy(codeTextProcess, sampleStart);
+	}
+	else
+	{
+		long long sampleLen = initTag - sampleStart;
+		if (sampleLen > 0)
+			memcpy(codeTextProcess, sampleStart, (size_t)sampleLen);
+		strcpy(codeTextInit, initStart);
+	}
+	errorMsg = LiveProgLoadCode(jdsp, codeTextInit, codeTextProcess);
 	free(codeTextInit);
 	free(codeTextProcess);
 	jdsp_unlock(jdsp);

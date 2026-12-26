@@ -209,4 +209,13 @@ class EelParser {
 
         Timber.d("Found tags: $tags")
     }
+
+    fun usesAuxBus(): Boolean = hasAuxBusSymbols(contents)
+
+    companion object {
+        private val AUX_BUS_REGEX = Regex("""\bspl[23]\b""")
+
+        fun hasAuxBusSymbols(script: String?): Boolean =
+            script != null && AUX_BUS_REGEX.containsMatchIn(script)
+    }
 }

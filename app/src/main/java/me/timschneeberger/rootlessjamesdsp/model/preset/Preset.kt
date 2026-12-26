@@ -7,6 +7,7 @@ import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.backup.BackupManager
 import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
+import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
 import me.timschneeberger.rootlessjamesdsp.utils.Constants
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.broadcastPresetLoadEvent
 import me.timschneeberger.rootlessjamesdsp.utils.extensions.ContextExtensions.sendLocalBroadcast
@@ -215,7 +216,7 @@ class Preset(val name: String, externalPath: File? = null): KoinComponent {
                     if(node.attributes.getNamedItem("name").nodeValue ==
                         ctx.getString(R.string.key_liveprog_file)) {
                         return node.textContent.let {
-                            ctx.getExternalFilesDir(null)!!.absolutePath + "/" + it
+                            FileLibraryPreference.createFullPathCompat(ctx, it)
                         }.also {
                             Timber.d("Found liveprog file path: $it")
                         }
