@@ -73,7 +73,7 @@ class Card @JvmOverloads constructor(
     var bodyText: String? = null
         set(value) {
             field = value
-            binding.text.text = value?.asHtml() ?: ""
+            binding.text.text = value?.replace("\n", "<br>")?.asHtml() ?: ""
         }
     @DrawableRes var iconSrc: Int = 0
         set(value) {

@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/guide_scrollview"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:clipToPadding="false"
+    android:paddingHorizontal="12dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="24dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <me.timschneeberger.rootlessjamesdsp.view.Card
+            android:id="@+id/guide_card_intro"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:bodyText="@string/guide_intro_body"
+            app:cardBackground="?attr/colorSecondaryContainer"
+            app:cardMargin="6dp"
+            app:iconSrc="@drawable/ic_twotone_help_24dp"
+            app:iconTint="?attr/colorOnSecondaryContainer"
+            app:titleText="@string/guide_intro_title" />
+
+        <me.timschneeberger.rootlessjamesdsp.view.Card
+            android:id="@+id/guide_card_setup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:bodyText="@string/guide_setup_body"
+            app:buttonText="@string/guide_setup_button"
+            app:cardMargin="6dp"
+            app:iconSrc="@drawable/ic_twotone_security_24dp"
+            app:iconTint="?attr/colorOnSurface"
+            app:titleText="@string/guide_setup_title" />
+
+        <me.timschneeberger.rootlessjamesdsp.view.Card
+            android:id="@+id/guide_card_preamp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:bodyText="@string/guide_preamp_body"
+            app:cardMargin="6dp"
+            app:iconSrc="@drawable/ic_twotone_volume_up_24dp"
+            app:iconTint="?attr/colorOnSurface"
+            app:titleText="@string/guide_preamp_title" />
+
+        <me.timschneeberger.rootlessjamesdsp.view.Card
+            android:id="@+id/guide_card_convolver"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:bodyText="@string/guide_convolver_body"
+            app:cardMargin="6dp"
+            app:iconSrc="@drawable/ic_baseline_waveform_24dp"
+            app:iconTint="?attr/colorOnSurface"
+            app:titleText="@string/guide_convolver_title" />
+
+        <me.timschneeberger.rootlessjamesdsp.view.Card
+            android:id="@+id/guide_card_apps"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:bodyText="@string/guide_apps_body"
+            app:buttonText="@string/guide_limitations_button"
+            app:cardMargin="6dp"
+            app:iconSrc="@drawable/ic_twotone_app_blocking_24dp"
+            app:iconTint="?attr/colorOnSurface"
+            app:titleText="@string/guide_apps_title" />
+
+    </LinearLayout>
+</androidx.core.widget.NestedScrollView>

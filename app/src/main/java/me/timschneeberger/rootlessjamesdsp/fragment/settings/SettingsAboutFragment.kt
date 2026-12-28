@@ -28,7 +28,7 @@ class SettingsAboutFragment : SettingsBaseFragment() {
 
     private val version by lazy { findPreference<Preference>(getString(R.string.key_credits_version)) }
     private val buildInfo by lazy { findPreference<Preference>(getString(R.string.key_credits_build_info)) }
-    private val googlePlay by lazy { findPreference<Preference>(getString(R.string.key_credits_google_play)) }
+    private val releases by lazy { findPreference<Preference>(getString(R.string.key_credits_releases)) }
     private val selfCheckUpdates by lazy { findPreference<Preference>(getString(R.string.key_credits_check_update)) }
     private val translatorsGroup by lazy { findPreference<PreferenceGroup>(getString(R.string.key_translators)) }
 
@@ -36,7 +36,7 @@ class SettingsAboutFragment : SettingsBaseFragment() {
         setPreferencesFromResource(R.xml.app_about_preferences, rootKey)
 
         version?.summary = BuildConfig.VERSION_NAME
-        buildInfo?.isVisible = BuildConfig.DEBUG || BuildConfig.PREVIEW || isPlugin()
+        buildInfo?.isVisible = true
         val type = if(BuildConfig.PREVIEW)
             "Preview"
         else if(BuildConfig.DEBUG)
@@ -46,7 +46,7 @@ class SettingsAboutFragment : SettingsBaseFragment() {
 
         buildInfo?.summary = "$type build (${BuildConfig.FLAVOR_dependencies}) @${BuildConfig.COMMIT_SHA} (compiled at ${BuildConfig.BUILD_TIME})"
 
-        googlePlay?.isVisible = !isRoot()
+        releases?.isVisible = !isRoot()
         selfCheckUpdates?.isVisible = isRoot()
         selfCheckUpdates?.setOnPreferenceClickListener {
             checkForUpdates()

@@ -14,13 +14,10 @@
         android:orientation="vertical"
         android:layout_weight="1">
         <ImageView
-            android:layout_width="80dp"
-            android:layout_height="80dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:layout_gravity="center_horizontal"
-
-            android:alpha="0.8"
-            app:srcCompat="@drawable/ic_welcome_24dp"
-            app:tint="?attr/colorOnSurface"
+            app:srcCompat="@mipmap/ic_dsp_launcher"
             android:importantForAccessibility="no" />
 
         <TextView
@@ -40,6 +37,17 @@
             android:gravity="center"
             android:text="@string/onboarding_caption"
             android:textAppearance="?attr/textAppearanceBody2" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_marginTop="16dp"
+            android:layout_marginHorizontal="16dp"
+            android:gravity="center"
+            android:text="@string/onboarding_highlights"
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?android:attr/textColorSecondary" />
     </LinearLayout>
 
     <TextView

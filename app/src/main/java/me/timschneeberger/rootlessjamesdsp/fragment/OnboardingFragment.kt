@@ -14,6 +14,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.TextView
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
@@ -78,6 +79,7 @@ class OnboardingFragment : Fragment() {
 
     private lateinit var backButton: Button
     private lateinit var nextButton: Button
+    private lateinit var stepIndicator: TextView
     private lateinit var runtimePermissionLauncher: ActivityResultLauncher<Array<String>>
 
     private var useRoot: Boolean = false
@@ -138,6 +140,7 @@ class OnboardingFragment : Fragment() {
         container = view.findViewById(R.id.onboarding_container)
         backButton = controlsLayout.findViewById(R.id.back_button)
         nextButton = controlsLayout.findViewById(R.id.next_button)
+        stepIndicator = controlsLayout.findViewById(R.id.step_indicator)
         backButton.setOnClickListener { changePage(false) }
         nextButton.setOnClickListener { changePage(true) }
 
@@ -151,6 +154,8 @@ class OnboardingFragment : Fragment() {
                 pageMap.remove(PAGE_READY)
             }
             goToPage(PAGE_METHOD_SELECT)
+        } else {
+            updateStepIndicator(currentPage)
         }
 
         // Mode selection page
@@ -469,6 +474,16 @@ class OnboardingFragment : Fragment() {
 
         backButton.isEnabled = !isFirstPage
         nextButton.text = getString(if (isLastPage) R.string.onboarding_finish else R.string.onboarding_next)
+        updateStepIndicator(number)
+    }
+
+    private fun updateStepIndicator(pageNumber: Int) {
+        if (!::stepIndicator.isInitialized) return
+        val sortedPages = pageMap.keys.sorted()
+        val idx = sortedPages.indexOf(pageNumber)
+        if (idx >= 0) {
+            stepIndicator.text = getString(R.string.onboarding_step_indicator, idx + 1, sortedPages.size)
+        }
     }
 
     private fun changePage(forward: Boolean, ignoreConditions: Boolean = false) {

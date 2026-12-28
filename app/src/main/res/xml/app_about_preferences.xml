@@ -25,17 +25,17 @@
         android:icon="@drawable/ic_baseline_github_24dp">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://github.com/thepbone/RootlessJamesDSP" />
+            android:data="https://github.com/star123456789k/RootlessJamesDSP" />
     </Preference>
 
     <Preference
-        android:key="@string/key_credits_google_play"
-        android:title="@string/credits_project_play_page"
-        android:summary="@string/credits_project_play_page_summary"
-        android:icon="@drawable/ic_baseline_google_play_24dp">
+        android:key="@string/key_credits_releases"
+        android:title="@string/credits_releases"
+        android:summary="@string/credits_releases_summary"
+        android:icon="@drawable/ic_twotone_download_24">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://play.google.com/store/apps/details?id=me.timschneeberger.rootlessjamesdsp" />
+            android:data="https://github.com/star123456789k/RootlessJamesDSP/releases" />
     </Preference>
 
     <Preference
@@ -45,25 +45,32 @@
         android:icon="@drawable/ic_twotone_download_24">
     </Preference>
 
-    <Preference
-        android:title="@string/credits_project_translate"
-        android:summary="@string/credits_project_translate_summary"
-        android:icon="@drawable/ic_twotone_translate_24dp">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:data="https://crowdin.com/project/rootlessjamesdsp" />
-    </Preference>
-
     <PreferenceCategory
     app:title="@string/credits"
     app:iconSpaceReserved="false">
     <Preference
-        android:title="@string/credits_app"
-        android:summary="Tim Schneeberger (@thepbone)"
+        android:title="@string/credits_fork_antistutter"
+        android:summary="star123456789k"
         app:iconSpaceReserved="false">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://github.com/thepbone" />
+            android:data="https://github.com/star123456789k/RootlessJamesDSP" />
+    </Preference>
+    <Preference
+        android:title="@string/credits_fork_evoeram"
+        android:summary="evoeram"
+        app:iconSpaceReserved="false">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP" />
+    </Preference>
+    <Preference
+        android:title="@string/credits_app"
+        android:summary="Tim Schneeberger (@timschneeb)"
+        app:iconSpaceReserved="false">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="https://github.com/timschneeb" />
     </Preference>
     <Preference
         android:title="@string/credits_dsp"

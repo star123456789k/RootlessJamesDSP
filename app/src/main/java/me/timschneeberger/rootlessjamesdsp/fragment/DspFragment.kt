@@ -22,7 +22,6 @@ import me.timschneeberger.rootlessjamesdsp.utils.isRootless
 import me.timschneeberger.rootlessjamesdsp.utils.preferences.Preferences
 import org.koin.android.ext.android.inject
 import timber.log.Timber
-import java.util.Locale
 
 class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListener {
     private val prefsApp: Preferences.App by inject()
@@ -121,11 +120,8 @@ class DspFragment : Fragment(), SharedPreferences.OnSharedPreferenceChangeListen
             updateNoticeOnClick?.invoke()
         }
 
-        // Should show notice?
-        Timber.e(Locale.getDefault().language.toString())
-        binding.translationNotice.isVisible =
-           prefsVar.get<Long>(R.string.key_snooze_translation_notice) < (System.currentTimeMillis() / 1000L) &&
-                    !Locale.getDefault().language.equals("en")
+        // Upstream Crowdin banner disabled for this fork
+        binding.translationNotice.isVisible = false
         binding.updateNotice.isVisible = false
 
         val transition = LayoutTransition()

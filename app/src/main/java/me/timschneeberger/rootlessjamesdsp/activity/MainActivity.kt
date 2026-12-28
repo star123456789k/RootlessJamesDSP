@@ -113,6 +113,7 @@ class MainActivity : BaseActivity() {
     private val presetOverlayManager: me.timschneeberger.rootlessjamesdsp.utils.PresetOverlayManager by inject()
     private val routingObserver: RoutingObserver by inject()
     private val activeProfileManager: ActiveProfileManager by inject()
+    private var hasPromptedOverlayPermission = false
 
     private var processorService: BaseAudioProcessorService? = null
     private var processorServiceBound: Boolean = false
@@ -232,12 +233,19 @@ class MainActivity : BaseActivity() {
         // Inflate bottom left menu
         menuInflater.inflate(R.menu.menu_main_bottom_left, binding.leftMenu.menu)
         binding.leftMenu.setOnMenuItemClickListener { arg0 ->
-            if (arg0.itemId == R.id.action_settings) {
-                startActivity(Intent(this, SettingsActivity::class.java))
-                true
+            when (arg0.itemId) {
+                R.id.action_settings -> {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                    true
+                }
+                R.id.action_guide -> {
+                    startActivity(Intent(this, SettingsActivity::class.java).apply {
+                        putExtra(SettingsActivity.EXTRA_OPEN_QUICK_GUIDE, true)
+                    })
+                    true
+                }
+                else -> false
             }
-            else
-                false
         }
 
         // Inflate bottom right menu
@@ -503,11 +511,23 @@ class MainActivity : BaseActivity() {
         if(isRootless())
             binding.powerToggle.isToggled = processorService != null || BaseAudioProcessorService.activeServices > 0
 
-        // Проверка SYSTEM_ALERT_WINDOW для overlay-диалога выбора пресета
-        // при каждом возврате в приложение — пользователь мог отозвать разрешение.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, getString(R.string.overlay_permission_request), Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        // Prompt for SYSTEM_ALERT_WINDOW only when an overlay feature is enabled,
+        // and at most once per Activity instance to avoid redirect loops.
+        val needsOverlay = prefsApp.get<Boolean>(R.string.key_device_profiles_enable) ||
+            prefsApp.get<Boolean>(R.string.key_smooth_volume_enabled)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            needsOverlay &&
+            !Settings.canDrawOverlays(this) &&
+            !hasPromptedOverlayPermission) {
+            hasPromptedOverlayPermission = true
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.overlay_permission_title)
+                .setMessage(R.string.overlay_permission_request)
+                .setPositiveButton(R.string.action_settings) { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton(R.string.later, null)
+                .show()
         }
     }
 

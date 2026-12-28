@@ -9,6 +9,7 @@ import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.databinding.ActivitySettingsBinding
+import me.timschneeberger.rootlessjamesdsp.fragment.QuickGuideFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.settings.SettingsAboutFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.settings.SettingsBackupFragment
 import me.timschneeberger.rootlessjamesdsp.fragment.settings.SettingsFragment
@@ -27,15 +28,25 @@ class SettingsActivity : BaseActivity(),
         setContentView(binding.root)
         setSupportActionBar(binding.settingsToolbar)
 
-        if (savedInstanceState == null) {
-            val fragment = SettingsFragment.newInstance()
-            @Suppress("DEPRECATION")
-            fragment.setTargetFragment(null, 0)
+        val openQuickGuide = intent.getBooleanExtra(EXTRA_OPEN_QUICK_GUIDE, false)
 
-            supportFragmentManager
-                .beginTransaction()
-                .replace(R.id.settings, fragment)
-                .commit()
+        if (savedInstanceState == null) {
+            if (openQuickGuide) {
+                supportFragmentManager
+                    .beginTransaction()
+                    .replace(R.id.settings, QuickGuideFragment.newInstance())
+                    .commit()
+                supportActionBar?.title = getString(R.string.guide_title)
+            } else {
+                val fragment = SettingsFragment.newInstance()
+                @Suppress("DEPRECATION")
+                fragment.setTargetFragment(null, 0)
+
+                supportFragmentManager
+                    .beginTransaction()
+                    .replace(R.id.settings, fragment)
+                    .commit()
+            }
         }
         else {
             supportActionBar?.title = savedInstanceState.getString(PERSIST_TITLE)
@@ -43,7 +54,7 @@ class SettingsActivity : BaseActivity(),
 
         supportFragmentManager.addOnBackStackChangedListener {
             if (supportFragmentManager.backStackEntryCount == 0) {
-                supportActionBar?.title = getString(R.string.title_activity_settings)
+                supportActionBar?.title = getString(if (openQuickGuide) R.string.guide_title else R.string.title_activity_settings)
             }
             else {
                 supportActionBar?.title = supportFragmentManager.getBackStackEntryAt(supportFragmentManager.backStackEntryCount - 1).name
@@ -133,6 +144,7 @@ class SettingsActivity : BaseActivity(),
     }
 
     companion object {
+        const val EXTRA_OPEN_QUICK_GUIDE = "OpenQuickGuide"
         private const val PERSIST_TITLE = "title"
     }
 }

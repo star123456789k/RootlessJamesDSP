@@ -506,7 +506,7 @@
     <string name="onboarding_finish">Finish</string>
     <string name="onboarding_greeting">Welcome to RootlessJamesDSP!</string>
     <string name="onboarding_caption">This assistant will help you to set-up this app.</string>
-    <string name="onboarding_warning">Currently, this application is unfinished and unstable. Please note that it may not work on some devices as expected since it uses Android APIs not designed for use by third parties.</string>
+    <string name="onboarding_warning">Rootless mode relies on Android system audio capture and APIs whose behavior may vary depending on your device manufacturer and ROM version.</string>
     <string name="onboarding_fix_permissions_title">User action required</string>
     <string name="onboarding_fix_permissions">One or more permissions were revoked by you or the system.\nIn order to ensure that this app behaves correctly, you need to grant these permissions again.\n\nPlease redo the setup wizard to re-grant these permissions.</string>
 
@@ -583,7 +583,7 @@
     <string name="onboarding_mode_direct_title">Direct Mode (EQ only)</string>
     <string name="onboarding_mode_direct_body">\u25CF No special permissions required — start immediately\n\u25CF Only GraphicEQ + Parametric EQ\n\u25CF Perfect A/V sync for video\n\u25CF No reverb, bass boost, or other effects</string>
     <string name="onboarding_mode_capture_title">Standard / Low-latency (Full effects)</string>
-    <string name="onboarding_mode_capture_body">\u25CF Requires Shizuku or ADB setup\n\u25CF All JamesDSP effects (reverb, bass boost, convolver, etc.)\n\u25CF Audio capture loop with MediaProjection</string>
+    <string name="onboarding_mode_capture_body">\u25CF Requires Shizuku or ADB setup\n\u25CF All JamesDSP effects (PEQ, Convolver, LiveProg, reverb, bass boost, etc.)\n\u25CF Audio capture loop with MediaProjection</string>
     <string name="onboarding_mode_direct_set">Direct mode enabled. You can start using the app now.</string>
 
     <string name="limit_session_control_conflict_title">Disable other audio effect apps</string>
@@ -596,8 +596,8 @@
     <string name="limit_detect_delay"><![CDATA[After an app has opened a new media session to playback audio, you may hear duplicated or cut-off audio for a very short period (about <250ms).]]></string>
     <string name="limit_latency_title">Increased latency</string>
     <string name="limit_latency">This app may add some delay to the audio stream. You can add movie/video apps to the exclusion list to prevent AV-desync by not processing them.</string>
-    <string name="limit_tested_devices_title">Tested devices</string>
-    <string name="limit_tested_devices">Changes made to Android\'s audio subsystem by your device manufacturer can easily break this app because it uses a few undocumented APIs.\nIt has been tested on these devices:\n• Samsung S20+ (Android 12)\n• AOSP emulator (Android 10–13)\n• Google Pixel 6 Pro (Android 13)</string>
+    <string name="limit_tested_devices_title">Compatibility &amp; Android versions</string>
+    <string name="limit_tested_devices">Changes made to Android\'s audio subsystem by your device manufacturer can affect compatibility because Rootless mode uses system capture APIs.\n\n• &lt;b&gt;Android 10–15+&lt;/b&gt; supported (minSdk 29)\n• &lt;b&gt;Android 14+&lt;/b&gt;: screen capture is locked to the default display so system-wide audio capture keeps working\n• &lt;b&gt;Android 15+&lt;/b&gt;: grant PROJECT_MEDIA via Shizuku/ADB and optionally enable \'Disable screen share protections\' in Developer Options to keep notification contents visible</string>
 
     <!-- Settings -->
     <string name="title_activity_settings">Settings</string>
@@ -1257,4 +1257,33 @@ Please press \'Continue\' below to re-do the setup wizard.</string>
     <string name="app_list_add">Add</string>
     <string name="app_list_add_selected">Add (%1$d)</string>
     <string name="app_list_already_added">%1$s • Already added</string>
+
+    <!-- Onboarding polish & overlay prompt -->
+    <string name="onboarding_highlights">Anti-Stutter Rootless DSP • Unified Auto-Preamp\nPEQ • Convolver • 8ch PAE • LiveProg</string>
+    <string name="onboarding_step_indicator">%1$d / %2$d</string>
+    <string name="overlay_permission_title">Overlay permission</string>
+    <string name="later">Later</string>
+
+    <!-- Quick guide -->
+    <string name="action_guide">Quick guide</string>
+    <string name="guide_title">Quick guide</string>
+    <string name="guide_summary">Setup checklist, Auto-Preamp, 8ch PAE Convolver, and app filtering</string>
+    <string name="guide_intro_title">Signal flow &amp; overview</string>
+    <string name="guide_intro_body">This fork focuses on low-stutter Rootless audio processing, clipping-free headroom, and 8ch Dual-Bus PAE playback.\n\n&lt;b&gt;Default chain:&lt;/b&gt; PEQ → Convolver / LiveProg → Unified Auto-Preamp\n&lt;b&gt;PAE mode:&lt;/b&gt; Enable &lt;b&gt;LiveProg → Convolver&lt;/b&gt; for 8ch BRIR scripts (PEQ → LiveProg → Convolver → Auto-Preamp).</string>
+    <string name="guide_setup_title">Setup &amp; permissions</string>
+    <string name="guide_setup_body">• &lt;b&gt;Shizuku (recommended):&lt;/b&gt; Start via Wireless Debugging and grant access to configure DUMP &amp; PROJECT_MEDIA automatically.\n• &lt;b&gt;ADB:&lt;/b&gt; Run both &lt;i&gt;pm grant&lt;/i&gt; (DUMP) and &lt;i&gt;appops set ... PROJECT_MEDIA allow&lt;/i&gt; commands.\n• &lt;b&gt;Android 14+:&lt;/b&gt; Capture is locked to the default display automatically so system-wide audio works.\n• &lt;b&gt;Android 15+:&lt;/b&gt; Enable \'Disable screen share protections\' in Developer Options to keep notifications visible.\n• &lt;b&gt;Processing modes:&lt;/b&gt; Low-latency (best sync + full DSP), Standard (larger buffer), Direct (EQ only, zero capture).</string>
+    <string name="guide_setup_button">Re-run setup wizard</string>
+    <string name="guide_preamp_title">Unified Auto-Preamp (No Limiter)</string>
+    <string name="guide_preamp_body">The legacy limiter has been removed so dynamics stay transparent.\n\n• &lt;b&gt;Safe baseline:&lt;/b&gt; Computed from audible-band FFT headroom of your active PEQ and Convolver IR.\n• &lt;b&gt;Clipping warning:&lt;/b&gt; The slider turns red if your preamp exceeds the safe baseline. Tap the warning text to snap back to the safe level.\n• &lt;b&gt;IR switching:&lt;/b&gt; Keeps whichever preamp is lower so switching impulse responses cannot cause sudden loud bursts.</string>
+    <string name="guide_convolver_title">Convolver &amp; 8ch Dual-Bus PAE</string>
+    <string name="guide_convolver_body">• &lt;b&gt;2ch / 4ch IR:&lt;/b&gt; Works directly with standard stereo or true-stereo files.\n• &lt;b&gt;8ch Dual-Bus PAE BRIR:&lt;/b&gt; Load the 8ch WAV/FLAC IR and enable &lt;b&gt;LiveProg → Convolver&lt;/b&gt; with a matching PAE .eel script.\n• &lt;b&gt;Pairing status:&lt;/b&gt; Check the Convolver card for &lt;b&gt;PAE: Active&lt;/b&gt; or mismatch warnings.\n• &lt;b&gt;Per-rate IRs:&lt;/b&gt; Assign separate IR files per output sample rate (up to 384 kHz).\n• &lt;b&gt;IR loudness:&lt;/b&gt; View estimated attenuation directly in the Convolver card.</string>
+    <string name="guide_apps_title">App filtering &amp; device profiles</string>
+    <string name="guide_apps_body">• &lt;b&gt;Skip / Only lists:&lt;/b&gt; \'Skip these apps\' and \'Only these apps\' are stored separately so switching modes never wipes either list.\n• &lt;b&gt;Device profiles standby:&lt;/b&gt; When Device Profiles is enabled and the current output is unchecked, the service stays in standby without holding MediaProjection.\n• &lt;b&gt;Main screen:&lt;/b&gt; Output Control, PEQ, Convolver, and LiveProg stay pinned at the top. Expand \'More effects\' for all remaining DSP modules.</string>
+    <string name="guide_limitations_button">View technical limitations</string>
+
+    <!-- About fork releases & credits -->
+    <string name="credits_releases">GitHub Releases</string>
+    <string name="credits_releases_summary">Download latest arm64-v8a APKs and view changelogs</string>
+    <string name="credits_fork_antistutter">Anti-Stutter, Auto-Preamp &amp; 8ch PAE fork</string>
+    <string name="credits_fork_evoeram">PEQ cascade, Loudness &amp; Measurement fork</string>
 </resources>

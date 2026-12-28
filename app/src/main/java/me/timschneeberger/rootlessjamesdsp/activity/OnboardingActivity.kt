@@ -1,7 +1,10 @@
 package me.timschneeberger.rootlessjamesdsp.activity
 
 import android.os.Bundle
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import me.timschneeberger.rootlessjamesdsp.BuildConfig
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.databinding.ActivityOnboardingBinding
@@ -28,6 +31,12 @@ class OnboardingActivity : BaseActivity(){
 
         binding = ActivityOnboardingBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { v, windowInsets ->
+            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.updatePadding(left = insets.left, top = insets.top, right = insets.right, bottom = insets.bottom)
+            windowInsets
+        }
 
         supportFragmentManager
             .beginTransaction()

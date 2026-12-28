@@ -1,37 +1,38 @@
 <h1 align="center">
-  <img alt="Icon" width="75" src="https://github.com/thepbone/RootlessJamesDSP/blob/master/img/icons/web/icon-192.png?raw=true">
+  <img alt="Icon" width="75" src="img/icons/web/icon-192.png">
   <br>
-  Loundess-PEQ-RootlessJamesDSP
+  RootlessJamesDSP (Anti-Stutter &amp; PAE Fork)
   <br>
 </h1>
 
-<h4 align="center">System-wide JamesDSP with PEQ biquad cascade, loudness correction, voice isolation, acoustic measurement, Squig Live AutoEQ, harmonic expander, NOS R2R simulator, smooth volume, and device presets — for non-rooted and rooted Android</h4>
+<h4 align="center">Anti-stutter Rootless pipeline • Unified Auto-Preamp • Dual-Bus 8ch PAE Convolver • Time-domain PEQ • Loudness correction • Voice Isolation (ONNX) — for non-rooted and rooted Android</h4>
 
 <p align="center">
-  <a href="https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP/releases">
-    <img alt="GitHub release" src="https://img.shields.io/github/v/release/evoeram/Loundess-PEQ-RootlessJamesDSP?include_prereleases&label=latest%20release">
+  <strong>English</strong> | <a href="README.ko.md">한국어</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/star123456789k/RootlessJamesDSP/releases">
+    <img alt="GitHub release" src="https://img.shields.io/github/v/release/star123456789k/RootlessJamesDSP?include_prereleases&label=latest%20release">
   </a>
-  <a href="https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP/releases">
-    <img alt="Downloads" src="https://img.shields.io/github/downloads/evoeram/Loundess-PEQ-RootlessJamesDSP/latest/total?label=downloads%20(latest)">
+  <a href="https://github.com/star123456789k/RootlessJamesDSP/releases">
+    <img alt="Downloads" src="https://img.shields.io/github/downloads/star123456789k/RootlessJamesDSP/latest/total?label=downloads%20(latest)">
   </a>
-  <a href="https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP/blob/master/LICENSE">
-    <img alt="License" src="https://img.shields.io/github/license/evoeram/Loundess-PEQ-RootlessJamesDSP">
+  <a href="LICENSE">
+    <img alt="License" src="https://img.shields.io/github/license/star123456789k/RootlessJamesDSP">
   </a>
-  <a href="https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP/actions/workflows/build.yml">
-    <img alt="Build" src="https://img.shields.io/github/actions/workflow/status/evoeram/Loundess-PEQ-RootlessJamesDSP/build.yml?branch=master">
+  <a href="https://github.com/star123456789k/RootlessJamesDSP/actions/workflows/build.yml">
+    <img alt="Build" src="https://img.shields.io/github/actions/workflow/status/star123456789k/RootlessJamesDSP/build.yml?branch=master">
   </a>
 </p>
 
 <p align="center">
+  <a href="#whats-new-in-this-fork-star123456789k">Fork Highlights</a> •
   <a href="#key-features">Features</a> •
   <a href="#-voice-isolation--vocal-reduction">Voice Isolation</a> •
   <a href="#processing-modes">Processing Modes</a> •
   <a href="#auto-eq--measurement-wizard-meow">Auto-EQ</a> •
   <a href="#squig-live--autoeq-from-squiglink-database">Squig Live</a> •
-  <a href="#harmonic--sub-harmonic-expander">Expander</a> •
-  <a href="#nos-r2r-simulator">NOS R2R</a> •
-  <a href="#smooth-volume">Smooth Volume</a> •
-  <a href="#device-presets">Device Presets</a> •
   <a href="#downloads">Downloads</a> •
   <a href="#differences-from-upstream">vs Upstream</a> •
   <a href="#building">Building</a> •
@@ -66,7 +67,9 @@
 
 ## Overview
 
-**Loundess-PEQ-RootlessJamesDSP** is an enhanced fork of [RootlessJamesDSP](https://github.com/timschneeb/RootlessJamesDSP) by Tim Schneeberger. It adds multiple major subsystems on top of the original system-wide audio processing app:
+**RootlessJamesDSP (Anti-Stutter & PAE Fork)** builds upon [timschneeb/RootlessJamesDSP](https://github.com/timschneeb/RootlessJamesDSP) and [evoeram/Loundess-PEQ-RootlessJamesDSP](https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP) (the upstream Loudness-PEQ fork), adding a hardened anti-stutter Rootless audio pipeline, Unified Auto-Preamp headroom protection, Dual-Bus 8ch PAE Convolver/LiveProg support, separated app filtering, and polished Korean/English UX.
+
+Inherited major subsystems from the Loudness-PEQ fork:
 
 1. **Time-domain PEQ biquad cascade** — real RBJ biquad filters (ported from EqualizerAPO) replacing the FFT-magnitude approximation, with per-band stereo channel routing and up to 64 bands
 2. **Loudness correction** — Fletcher–Munson compensation (ported from EqualizerAPO) with auto-calibration via microphone SPL measurement
@@ -78,15 +81,24 @@
 8. **Device Presets** — automatic preset switching when audio devices connect
 9. **Voice Isolation** — real-time on-device speech enhancement with pluggable **GTCRN / DeepFilterNet3 / DPDFNet2 / DPDFNet8** backends (ONNX Runtime) and a **vocal reduction** mode, ported from the open-source `android-realtime-voice-isolation` project (MIT)
 
-The app works on **non-rooted devices** (via MediaProjection audio capture, or a Shizuku-powered privileged loopback route without screen-capture side effects) and **rooted devices** (via Magisk/KernelSU/SukiSU/APatch module with direct AudioFlinger integration).
+The app works on **non-rooted devices** (via MediaProjection audio capture or Direct Mode `DynamicsProcessing`) and **rooted devices** (via Magisk/KernelSU/SukiSU/APatch module with direct AudioFlinger integration).
+
+---
+
+## What's New in This Fork (`star123456789k`)
+
+- **Anti-Stutter Rootless audio pipeline**: 2-thread direct ring buffer, zero-copy JNI DSP, `-O3` + ARM NEON optimization, ADPF hint sessions, AudioTrack pre-fill, 4× AudioRecord headroom, Bluetooth sample-rate lock, silence-gated WakeLock, TPDF-dithered PCM16 output, Android 14+ default-display capture lock (prevents single-app capture muting other apps), and Device Profiles OFF standby without holding `MediaProjection`.
+- **Limiter removed + Unified Auto-Preamp**: Transparent headroom management with audible-band BRIR+PEQ FFT headroom analysis, interactive Safe Baseline / clipping warning bar (tap to snap back), lower-preamp preservation on convolver IR switches, and estimated IR loudness attenuation analysis right inside the Convolver card.
+- **Convolver & LiveProg (`Dual-Bus 8ch PAE`)**: `LiveProg → Convolver` ordering toggle, Dual-Bus 8ch PAE BRIR support with live pairing indicator (`PAE: Active` / mismatch warning), per-sample-rate IR assignments up to **384 kHz**, hardened convolver C/JNI initialization (`next_pow_2` partitions, mutex-protected stdout, `LoadedLiveprogKey` cache), offset-aware slider steps (`BigDecimal`), and detailed LiveProg compile error snackbars.
+- **UI, Filtering & Guide polish**: 4 pinned primary DSP cards (`Output Control`, `PEQ`, `Convolver`, `LiveProg`) with collapsible `More effects` card, fully separated `Skip these apps` and `Only these apps` lists (Room DB v2 migration), Android 12+ splash theme, Android 15 onboarding edge-to-edge insets, onboarding step indicator, built-in **Quick Guide** (bottom bar `?` & Troubleshooting), updated About/Releases links, and complete Korean translations for onboarding/guide/core settings.
 
 ### Requirements
 
 | | Minimum | Recommended |
 |---|---|---|
-| Android version | 10 (API 29) | 12+ |
+| Android version | 10 (API 29) | 12–15+ |
 | For Direct Mode | 9 (API 28, DynamicsProcessing) | 12+ |
-| For loopback capture (Shizuku) | 13 (API 33) | — |
+| Pre-built CI APK | `arm64-v8a` | `arm64-v8a` |
 | For root mode | Magisk / KernelSU / SukiSU / APatch | — |
 
 ---
@@ -328,23 +340,13 @@ Optimized capture loop with:
 - `QueueController` — dynamic queue management: fade-out → drop excess frames → fade-in when output backlog exceeds 60 ms
 - ADB-tunable parameters via `LatencyTuning` (debug builds)
 
-### Privileged Loopback Capture (Shizuku)
-
-Independent of the three processing modes above, the capture **source** itself can also be switched from the classic MediaProjection loop to a **Shizuku-powered privileged loopback route** — a dynamic `AudioPolicy` with a pure `ROUTE_FLAG_LOOP_BACK` mix, built inside a Shizuku UserService running with shell/root UID. Matched players are removed from normal rendering entirely, so the media mix flows only through JamesDSP:
-
-- **No screen-capture side effects** — no projection dialog, no "screen sharing" privacy side effects on Android 15+, and feed apps (Shorts/Reels) can't pop a loud burst before the mute attaches
-- Per-app selection via `AudioMixingRule` UID filters (`USAGE_MEDIA` / `GAME` / `UNKNOWN` only)
-- Same DSP engine, silence gate, and queue control — only the PCM source changes
-- Requires **Shizuku** running (wireless debugging, or root so it survives reboot); Android 13+
-- Dynamic AudioPolicy is an AOSP mechanism — not guaranteed on every vendor ROM
-
-See [docs/PRIVILEGED_LOOPBACK.md](docs/PRIVILEGED_LOOPBACK.md) for a full rundown of the capture problems this mode solves (including **all apps processing** — no ReVanced patch needed), [docs/PRIVILEGED_LOOPBACK_DESIGN.md](docs/PRIVILEGED_LOOPBACK_DESIGN.md) for the internal design, and [docs/PROCESSING_MODES.md](docs/PROCESSING_MODES.md) for processing-mode technical details.
+See [docs/PROCESSING_MODES.md](docs/PROCESSING_MODES.md) for processing-mode technical details.
 
 ---
 
 ## Root Mode (Magisk Module)
 
-The fork includes a Magisk module (`ainur_jamesdsp-peq-loudness`) for rooted devices:
+The inherited Loudness-PEQ fork includes a Magisk module (`ainur_jamesdsp-peq-loudness`) for rooted devices:
 
 - `libjamesdsp.so` (32/64-bit) rebuilt from [evoeram/JamesDSPManager](https://github.com/evoeram/JamesDSPManager) (branch `extensions`) with PEQ cascade + loudness correction support
 - `audio_effects.xml` / `audio_effects.conf` for multiple SoC variants (lahaina, shima, yupik)
@@ -358,21 +360,17 @@ See [BUILD_ROOT.md](BUILD_ROOT.md) for build instructions.
 
 ## Downloads
 
-### Rootless APK
+### Rootless APK (`arm64-v8a`)
 
-Pre-built APKs are available on GitHub Releases:
+Pre-built `arm64-v8a` Rootless APKs are built automatically by GitHub Actions on every release:
 
-👉 **[Latest Release](https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP/releases)**
+👉 **[Latest Release](https://github.com/star123456789k/RootlessJamesDSP/releases)**
 
-Flavors:
+> **Signing note:** This fork uses its own signing key, separate from upstream Google Play and F-Droid builds. Uninstall upstream builds before switching if you encounter a signature mismatch error.
+
+Flavors available when building locally:
+- `rootlessFullPreview` / `rootlessFullRelease` — for non-rooted devices (automated CI target: `arm64-v8a`)
 - `rootFullRelease` — for rooted devices (with Magisk module)
-- `rootlessFullRelease` — for non-rooted devices
-
-### Magisk Module
-
-The Magisk module ZIP is included in releases: `ainur_jamesdsp-peq-loudness-v*.zip`
-
-Install via Magisk → Modules → Install from storage, then reboot.
 
 ---
 
@@ -410,27 +408,30 @@ This fork adds **150+ commits, 370+ files changed, ~73,000 lines** on top of [Ro
 | LiveEQ channel switch | ❌ | ✅ L / L+R / R per-band in interactive editor |
 | Voice Isolation | ❌ | ✅ GTCRN / DeepFilterNet3 / DPDFNet2 / DPDFNet8 via ONNX Runtime |
 | Vocal reduction mode | ❌ | ✅ Karaoke-style voice attenuation |
-| Privileged loopback capture | ❌ | ✅ Shizuku dynamic AudioPolicy (no MediaProjection side effects) |
-| App selection for capture | Blocklist only | ✅ Blocklist **or** allowlist + 20 s digital-silence gate |
+| Unified Auto-Preamp (no limiter) | ❌ | ✅ Audible-band BRIR+PEQ FFT headroom + IR switch protection |
+| Dual-Bus 8ch PAE & LiveProg→Convolver | ❌ | ✅ Live PAE pairing indicator + per-rate IRs up to 384 kHz |
+| App selection for capture | Blocklist only | ✅ Separate Skip-list & Only-list tables (Room v2) + 20 s digital-silence gate |
 | PEQ cutoff (low/high-pass) slopes | 12 dB/oct single biquad | ✅ Butterworth cascade 12–96 dB/oct (up to 8 sections) |
 | FIR equalizer (MultiEQ) | ❌ | ✅ Phase mode (minimum/linear) + per-ear curves |
 | Crash resilience | ❌ | ✅ Native crash recorder (CrashGuard) + JVM crash history |
 | Feed-app (Shorts/Reels) coverage | Reactive mute attach only | ✅ Prediction pool + adaptive mute depth |
 | Magisk module | Basic | Enhanced with PEQ+Loudness `.so`, multi-SoC configs |
 | libjamesdsp submodule | upstream james34602 | [evoeram fork](https://github.com/evoeram/JamesDSPManager) (branch `extensions`) |
-| Unit tests | Minimal | ✅ 37 test classes (AutoEq, AndroidEqFitter, MicCalibration, TargetCurve, PEQ response/bandlist, full voice-isolation pipeline) |
+| Unit tests | Minimal | ✅ 42 test classes (AutoEq, AndroidEqFitter, MicCalibration, TargetCurve, PEQ, voice-isolation, LiveProg/slider helpers) |
 | Latency telemetry | ❌ | ✅ LatencyTracer (logcat, debug builds) |
 
 ### UI/UX additions
 
+- Primary 4 DSP cards pinned at top (`Output Control`, `PEQ`, `Convolver`, `LiveProg`) with collapsible `More effects` card
+- Built-in **Quick Guide** (bottom bar `?` and `Settings → Troubleshooting → Documentation`) covering setup, Auto-Preamp, 8ch PAE, and app filtering
+- Android 12+ splash screen, Android 15 edge-to-edge onboarding insets, onboarding step counter, and Korean localization for onboarding/guide/core settings
 - Device cards with collapse/expand for inactive devices
 - Preset overlay popup (permanent/temp separation, back button handling)
 - Landscape layout for Parametric EQ
 - Waveform view for measurement results
 - Number input box custom view
 - EEL `printf()` from LiveProg scripts → logcat
-- Russian localization
-- Enabled effect cards pinned to the top of the DSP screen (stable sort, reapplied on every toggle)
+- Russian & Korean localization updates
 - First-run onboarding with audio-mode selector (Direct vs full-effects capture) and guided Shizuku/ADB setup
 
 ---
@@ -458,16 +459,20 @@ This fork adds **150+ commits, 370+ files changed, ~73,000 lines** on top of [Ro
 
 ```bash
 # Clone with submodules
-git clone --recurse-submodules https://github.com/evoeram/Loundess-PEQ-RootlessJamesDSP.git
-cd Loundess-PEQ-RootlessJamesDSP
+git clone --recurse-submodules https://github.com/star123456789k/RootlessJamesDSP.git
+cd RootlessJamesDSP
 
-# Build both flavors (use java -cp on Windows where ./gradlew fails)
+# Build Rootless arm64-v8a preview (same command as GitHub Actions CI)
+gradle assembleRootlessFullPreview -PabiFilter=arm64-v8a -x uploadCrashlyticsSymbolFileRootlessFullRelease
+
+# Or build both flavors (use java -cp on Windows where ./gradlew fails)
 java -cp gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain assembleRootFullRelease assembleRootlessFullRelease --no-daemon
 ```
 
 Output APKs:
-- `app/build/outputs/apk/rootFull/release/`
+- `app/build/outputs/apk/rootlessFull/preview/`
 - `app/build/outputs/apk/rootlessFull/release/`
+- `app/build/outputs/apk/rootFull/release/`
 
 ---
 
@@ -565,9 +570,10 @@ Translations are managed via [Crowdin](https://crowdin.com/project/rootlessjames
 - Magisk module based on [ainur jamesdsp](https://github.com/therealahrion/ainur_jamesdsp) by @ahrion
 - AutoEQ measurement pipeline: Farina log-sweep deconvolution method
 
-### Fork author
+### Fork maintainers
 
-- **evoeram** — PEQ cascade, loudness correction, measurement/Auto-EQ, Squig Live, harmonic expander, NOS R2R, smooth volume, device presets, processing modes, low-latency tuning
+- **star123456789k** — Anti-Stutter Rootless pipeline, Unified Auto-Preamp (no limiter), IR loudness analysis, Dual-Bus 8ch PAE + `LiveProg → Convolver`, separated Skip/Only app lists, built-in Quick Guide, onboarding/splash polish, Korean localization
+- **evoeram** — PEQ cascade, loudness correction, measurement/Auto-EQ, Squig Live, harmonic expander, NOS R2R, smooth volume, device presets, processing modes, low-latency tuning, Voice Isolation
 
 ### Translators
 

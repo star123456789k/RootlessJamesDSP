@@ -1,14 +1,8 @@
 ________
 
-## Available on Google Play & F-Droid
+## Downloads (`star123456789k/RootlessJamesDSP`)
 
-[<img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png"
-    alt="Get it on Google Play"
-    height="80">](https://play.google.com/store/apps/details?id=me.timschneeberger.rootlessjamesdsp&utm_source=github&pcampaignid=pcampaignidMKT-Other-global-all-co-prtnr-py-PartBadge-Mar2515-1)[<img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png"
-    alt="Get it on F-Droid"
-    height="80">](https://f-droid.org/packages/me.timschneeberger.rootlessjamesdsp/)
+This release provides **Rootless `arm64-v8a`** builds generated automatically by GitHub Actions:
 
-
-Download the application on Google Play:
-
-[https://play.google.com/store/apps/details?id=me.timschneeberger.rootlessjamesdsp](https://play.google.com/store/apps/details?id=me.timschneeberger.rootlessjamesdsp&utm_source=github&pcampaignid=pcampaignidMKT-Other-global-all-co-prtnr-py-PartBadge-Mar2515-1)
+- **All releases & changelogs**: [GitHub Releases](https://github.com/star123456789k/RootlessJamesDSP/releases)
+- **Signing note**: This fork uses its own signing key, separate from upstream Google Play and F-Droid builds. Uninstall upstream builds before switching if you see a signature mismatch error.

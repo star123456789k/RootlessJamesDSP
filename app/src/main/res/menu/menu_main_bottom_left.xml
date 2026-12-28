@@ -9,4 +9,11 @@
         android:iconTint="?attr/actionMenuTextColor"
         android:icon="@drawable/ic_twotone_settings_24dp"
         app:showAsAction="always" />
+    <item
+        android:id="@+id/action_guide"
+        android:orderInCategory="110"
+        android:title="@string/action_guide"
+        android:iconTint="?attr/actionMenuTextColor"
+        android:icon="@drawable/ic_twotone_help_24dp"
+        app:showAsAction="always" />
 </menu>
