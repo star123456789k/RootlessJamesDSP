@@ -95,7 +95,9 @@ class DirectAudioRingBuffer(
             }
             if (availableBytes + copyBytes > capacityBytes) {
                 val overflow = availableBytes + copyBytes - capacityBytes
-                readPos = (readPos + overflow) % capacityBytes
+                var nextReadPos = readPos + overflow
+                if (nextReadPos >= capacityBytes) nextReadPos -= capacityBytes
+                readPos = nextReadPos
                 availableBytes -= overflow
                 droppedFrames += (overflow / frameBytes).toLong()
             }
@@ -116,7 +118,9 @@ class DirectAudioRingBuffer(
                 writerView.put(src)
             }
 
-            writePos = (writePos + copyBytes) % capacityBytes
+            var nextWritePos = writePos + copyBytes
+            if (nextWritePos >= capacityBytes) nextWritePos -= capacityBytes
+            writePos = nextWritePos
             availableBytes += copyBytes
 
             if (waitingThresholdBytes > 0 && availableBytes >= waitingThresholdBytes) {
@@ -180,7 +184,9 @@ class DirectAudioRingBuffer(
                 dst.put(readerView)
             }
 
-            readPos = (readPos + alignedReq) % capacityBytes
+            var nextReadPos = readPos + alignedReq
+            if (nextReadPos >= capacityBytes) nextReadPos -= capacityBytes
+            readPos = nextReadPos
             availableBytes -= alignedReq
             dst.position(0)
             dst.limit(alignedReq)

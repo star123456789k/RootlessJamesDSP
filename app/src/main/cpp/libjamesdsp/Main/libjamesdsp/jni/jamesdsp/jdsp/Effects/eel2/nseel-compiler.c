@@ -29,6 +29,8 @@
 #include <assert.h>
 #include "eel_matrix.h"
 #include "numericSys/FFTConvolver.h"
+#include "numericSys/codelet.h"
+#include "numericSys/FFTConvolverKernels.h"
 #include "numericSys/HPFloat/xpre.h"
 static void lstrcpyn_safe(char *o, const char *in, int32_t count)
 {
@@ -665,55 +667,90 @@ void STFT_DynInit(int32_t *indexFw, float *analysisWnd)
 int32_t STFTCartesian(float *indexer, float *analysisWnd, float *ptr)
 {
 	int32_t *indexFw = (int32_t*)indexer;
-	float *mSineTab = analysisWnd + indexFw[0] * 2;
-	float *mInput = mSineTab + indexFw[0];
-	float *mTempBuffer = mInput + indexFw[0];
-	uint32_t *bitRevTbl = (uint32_t*)(analysisWnd + (indexFw[0] * 6) + indexFw[3] + indexFw[3]);
+	const int32_t N = indexFw[0];
+	const int32_t pos = indexFw[4] & (N - 1);
+	const float * __restrict wnd = analysisWnd;
+	const float * __restrict mSineTab = analysisWnd + N * 2;
+	const float * __restrict mInput = analysisWnd + N * 3;
+	float * __restrict mTempBuffer = analysisWnd + N * 4;
+	const uint32_t * __restrict bitRevTbl = (const uint32_t*)(analysisWnd + (N * 6) + indexFw[3] + indexFw[3]);
 	int32_t i, symIdx;
-	for (i = 0; i < indexFw[0]; ++i)
-		mTempBuffer[bitRevTbl[i]] = mInput[(i + indexFw[4]) & (indexFw[0] - 1)] * analysisWnd[i];
-	discreteHartleyTransformFloat(mTempBuffer, indexFw[0], mSineTab);
+	const int32_t firstLen = N - pos;
+	for (i = 0; i < firstLen; ++i)
+		mTempBuffer[bitRevTbl[i]] = mInput[pos + i] * wnd[i];
+	for (; i < N; ++i)
+		mTempBuffer[bitRevTbl[i]] = mInput[i - firstLen] * wnd[i];
+	fht_fast_float(mTempBuffer, N, mSineTab);
 	ptr[0] = mTempBuffer[0] * 2.0f;
 	ptr[1] = 0.0f;
 	float lR, lI;
-	for (i = 1; i < ((indexFw[0] >> 1) + 1); i++)
+	const int32_t halfPlus1 = (N >> 1) + 1;
+	for (i = 1; i < halfPlus1; i++)
 	{
-		symIdx = indexFw[0] - i;
+		symIdx = N - i;
 		lR = mTempBuffer[i] + mTempBuffer[symIdx];
 		lI = mTempBuffer[i] - mTempBuffer[symIdx];
 		ptr[i << 1] = lR;
 		ptr[(i << 1) + 1] = -lI;
 	}
-	return indexFw[0] + 2;
+	return N + 2;
 }
 int32_t STFTCartesianInverse(float *indexer, float *analysisWnd, float *ptr)
 {
 	int32_t *indexFw = (int32_t*)indexer;
-	float *synthesisWnd = analysisWnd + indexFw[0];
-	float *mSineTab = synthesisWnd + indexFw[0];
-	float *timeDomainOut = mSineTab + indexFw[0] * 3;
-	float *mOutputBuffer = timeDomainOut + indexFw[0];
-	float *mOverlapStage2Ldash = mOutputBuffer + indexFw[3];
-	uint32_t *bitRevTbl = (uint32_t*)(analysisWnd + (indexFw[0] * 6) + indexFw[3] + indexFw[3]);
+	const int32_t N = indexFw[0];
+	const int32_t shift = indexFw[2];
+	const int32_t hop = indexFw[3];
+	const float * __restrict synthesisWnd = analysisWnd + N;
+	const float * __restrict mSineTab = analysisWnd + N * 2;
+	float * __restrict timeDomainOut = analysisWnd + N * 5;
+	float * __restrict mOutputBuffer = timeDomainOut + N;
+	float * __restrict mOverlapStage2Ldash = mOutputBuffer + hop;
+	const uint32_t * __restrict bitRevTbl = (const uint32_t*)(analysisWnd + (N * 6) + hop + hop);
 	int32_t i;
 	timeDomainOut[0] = ptr[0];
 	float lR, lI;
-	for (i = 1; i < ((indexFw[0] >> 1) + 1); i++)
+	const int32_t halfPlus1 = (N >> 1) + 1;
+	for (i = 1; i < halfPlus1; i++)
 	{
 		lR = ptr[i << 1];
 		lI = -ptr[(i << 1) + 1];
 		timeDomainOut[bitRevTbl[i]] = (lR + lI);
-		timeDomainOut[bitRevTbl[indexFw[0] - i]] = (lR - lI);
+		timeDomainOut[bitRevTbl[N - i]] = (lR - lI);
 	}
-	discreteHartleyTransformFloat(timeDomainOut, indexFw[0], mSineTab);
-	for (i = 0; i < indexFw[0] - indexFw[2]; i++)
-		timeDomainOut[i] = timeDomainOut[i + indexFw[2]] * synthesisWnd[i];
-	for (i = 0; i < indexFw[3]; ++i)
+	fht_fast_float(timeDomainOut, N, mSineTab);
+	const int32_t wndLen = N - shift;
+	i = 0;
+#if JDSP_HAS_NEON
+	if (shift >= 0)
+	{
+		for (; i + 4 <= wndLen; i += 4)
+		{
+			float32x4_t x = vld1q_f32(timeDomainOut + i + shift);
+			float32x4_t w = vld1q_f32(synthesisWnd + i);
+			vst1q_f32(timeDomainOut + i, vmulq_f32(x, w));
+		}
+	}
+#endif
+	for (; i < wndLen; i++)
+		timeDomainOut[i] = timeDomainOut[i + shift] * synthesisWnd[i];
+	i = 0;
+#if JDSP_HAS_NEON
+	for (; i + 4 <= hop; i += 4)
+	{
+		float32x4_t ov = vld1q_f32(mOverlapStage2Ldash + i);
+		float32x4_t td0 = vld1q_f32(timeDomainOut + i);
+		float32x4_t td1 = vld1q_f32(timeDomainOut + hop + i);
+		vst1q_f32(mOutputBuffer + i, vaddq_f32(ov, td0));
+		vst1q_f32(mOverlapStage2Ldash + i, td1);
+	}
+#endif
+	for (; i < hop; ++i)
 	{
 		mOutputBuffer[i] = mOverlapStage2Ldash[i] + timeDomainOut[i];
-		mOverlapStage2Ldash[i] = timeDomainOut[indexFw[3] + i];
+		mOverlapStage2Ldash[i] = timeDomainOut[hop + i];
 	}
-	return indexFw[3];
+	return hop;
 }
 static float NSEEL_CGEN_CALL stftInit(void *opaque, INT_PTR num_param, float **parms)
 {
@@ -4497,7 +4534,7 @@ static functionType fnTable1[] = {
   {"sin",    nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK | BIF_WONTMAKEDENORMAL, {(void**)&redirect_sinf} },
   {"cos",    nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK | BIF_CLEARDENORMAL, {(void**)&redirect_cosf} },
   {"tan",    nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK, {(void**)&redirect_tanf}  },
-  {"sqrt",   nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK | BIF_WONTMAKEDENORMAL, {(void**)&redirect_sqrtf}, },
+  {"sqrt",   nseel_asm_sqrt,nseel_asm_sqrt_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK | BIF_WONTMAKEDENORMAL, {0} },
   {"asin",   nseel_asm_1pdd,nseel_asm_1pdd_end,  1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK, {(void**)&redirect_asinf}, },
   {"acos",   nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK, {(void**)&redirect_acosf}, },
   {"atan",   nseel_asm_1pdd,nseel_asm_1pdd_end, 1 | NSEEL_NPARAMS_FLAG_CONST | BIF_RETURNSONSTACK | BIF_LASTPARMONSTACK, {(void**)&redirect_atanf}, },
@@ -7761,6 +7798,18 @@ void NSEEL_code_execute(NSEEL_CODEHANDLE code)
 	INT_PTR codeptr = (INT_PTR)h->code;
 	INT_PTR tabptr = (INT_PTR)h->workTable;
 	GLUE_CALL_CODE(tabptr, codeptr, (INT_PTR)h->ramPtr);
+}
+void NSEEL_code_execute_block(NSEEL_CODEHANDLE code,
+	float *spl0, float *spl1, float *spl2, float *spl3,
+	float *bufL, float *bufR, float *auxL, float *auxR, size_t n)
+{
+	codeHandleType *h = (codeHandleType *)code;
+	if (!h || n == 0)
+		return;
+	INT_PTR codeptr = (INT_PTR)h->code;
+	INT_PTR tabptr = (INT_PTR)h->workTable;
+	GLUE_CALL_CODE_EXEC(tabptr, codeptr, (INT_PTR)h->ramPtr,
+		spl0, spl1, spl2, spl3, bufL, bufR, auxL, auxR, n);
 }
 int32_t NSEEL_code_geterror_flag(NSEEL_VMCTX ctx)
 {

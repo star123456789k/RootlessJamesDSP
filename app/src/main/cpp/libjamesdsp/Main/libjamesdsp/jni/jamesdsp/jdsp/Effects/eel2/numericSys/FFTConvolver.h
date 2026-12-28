@@ -31,6 +31,7 @@ typedef struct
 	float **_segmentsIm;
 	float **_segmentsIRRe;
 	float **_segmentsIRIm;
+	float *_slab;
 	float *_fftBuffer;
 	unsigned int *bit;
 	float *sine;
@@ -61,6 +62,7 @@ typedef struct
 	float **_segmentsRLIRIm;
 	float **_segmentsRRIRRe;
 	float **_segmentsRRIRIm;
+	float *_slab;
 	float *_fftBuffer[2];
 	unsigned int *bit;
 	float *sine;
@@ -87,6 +89,7 @@ typedef struct
 	float **_segmentsLLIRIm;
 	float **_segmentsRRIRRe;
 	float **_segmentsRRIRIm;
+	float *_slab;
 	float *_fftBuffer[2];
 	unsigned int *bit;
 	float *sine;
@@ -111,6 +114,7 @@ typedef struct
 	float **_segmentsLLIRIm;
 	float **_segmentsRRIRRe;
 	float **_segmentsRRIRIm;
+	float *_slab;
 	float *_fftBuffer[2];
 	unsigned int *bit;
 	float *sine;

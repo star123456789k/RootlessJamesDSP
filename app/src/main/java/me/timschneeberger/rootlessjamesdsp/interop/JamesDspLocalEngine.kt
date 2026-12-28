@@ -45,6 +45,7 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
 
     @Volatile
     private var lastLoadedConvolver: LoadedConvolverKey? = null
+    private val convolverUpdateLock = Any()
 
     private data class LoadedLiveprogKey(
         val enable: Boolean,
@@ -454,17 +455,19 @@ class JamesDspLocalEngine(context: Context, callbacks: JamesDspWrapper.JamesDspC
         irCrc: Int,
         irSampleRate: Int,
     ): Boolean {
-        val key = LoadedConvolverKey(enable, irCrc, irChannels, irFrames, irSampleRate)
-        if (lastLoadedConvolver == key) {
-            return true
+        synchronized(convolverUpdateLock) {
+            val key = LoadedConvolverKey(enable, irCrc, irChannels, irFrames, irSampleRate)
+            if (lastLoadedConvolver == key) {
+                return true
+            }
+            return withNativeHandle {
+                val ok = JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames)
+                if (ok) {
+                    lastLoadedConvolver = key
+                }
+                ok
+            } ?: false
         }
-        val ok = withNativeHandleExclusive {
-            JamesDspWrapper.setConvolver(it, enable, impulseResponse, irChannels, irFrames)
-        } ?: false
-        if (ok) {
-            lastLoadedConvolver = key
-        }
-        return ok
     }
 
     override fun setEqPhaseMode(linearPhase: Boolean): Boolean =

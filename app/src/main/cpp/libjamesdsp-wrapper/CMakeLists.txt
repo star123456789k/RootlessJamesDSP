@@ -12,6 +12,8 @@ add_library( # Sets the name of the library.
         ${SOURCE_FILES}
         )
 
+target_compile_options(jamesdsp-wrapper PRIVATE -O3 -ftree-vectorize -fno-math-errno -fno-trapping-math -ffp-contract=fast)
+
 
 find_library( # Sets the name of the path variable.
         log-lib

@@ -164,31 +164,18 @@ int LiveProgStringParser(JamesDSPLib *jdsp, char *eelCode)
 void LiveProgProcess(JamesDSPLib *jdsp, size_t n)
 {
 	LiveProg *eel = &jdsp->eel;
-    if (eel->compileSucessfully && eel->active)
+	if (eel->compileSucessfully && eel->active && eel->codehandleProcess && n > 0)
 	{
-		float *aux0 = jdsp->auxBuffer[0];
-		float *aux1 = jdsp->auxBuffer[1];
-		for (size_t i = 0; i < n; i++)
-		{
-			*eel->input1 = jdsp->tmpBuffer[0][i];
-			*eel->input2 = jdsp->tmpBuffer[1][i];
-			if (eel->outAmb1) *eel->outAmb1 = 0.0f;
-			if (eel->outAmb2) *eel->outAmb2 = 0.0f;
-			NSEEL_code_execute(eel->codehandleProcess);
-
-			// Prevent broken scripts (returning NaN or inf) causing permanent audio loss
-			float pL = (float)*eel->input1;
-			float pR = (float)*eel->input2;
-			jdsp->tmpBuffer[0][i] = isfinite(pL) ? pL : 0.0f;
-			jdsp->tmpBuffer[1][i] = isfinite(pR) ? pR : 0.0f;
-
-			if (aux0 && aux1)
-			{
-				float aL = eel->outAmb1 ? (float)*eel->outAmb1 : 0.0f;
-				float aR = eel->outAmb2 ? (float)*eel->outAmb2 : 0.0f;
-				aux0[i] = isfinite(aL) ? aL : 0.0f;
-				aux1[i] = isfinite(aR) ? aR : 0.0f;
-			}
-		}
+		NSEEL_code_execute_block(
+			eel->codehandleProcess,
+			eel->input1,
+			eel->input2,
+			eel->outAmb1,
+			eel->outAmb2,
+			jdsp->tmpBuffer[0],
+			jdsp->tmpBuffer[1],
+			jdsp->auxBuffer[0],
+			jdsp->auxBuffer[1],
+			n);
 	}
 }

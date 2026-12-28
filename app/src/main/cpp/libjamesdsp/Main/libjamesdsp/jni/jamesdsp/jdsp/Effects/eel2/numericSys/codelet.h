@@ -18,3 +18,4 @@ void DFT64(float *A, const float *sinTab);
 void DFT65536(float *A, const float *sinTab);
 void DFT8(float *A, const float *sinTab);
 void DFT8192(float *A, const float *sinTab);
+void fht_fast_float(float * __restrict A, int nPoints, const float * __restrict sinTab);

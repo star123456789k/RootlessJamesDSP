@@ -9,6 +9,9 @@
 #include <string>
 #include <jni.h>
 #include <vector>
+#if defined(__aarch64__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #include "JamesDspWrapper.h"
 #include "JArrayList.h"
@@ -404,6 +407,25 @@ static void extrasProcess(const JamesDspWrapper* wrapper, float* data, size_t fr
         viper_agc_process_interleaved(agc, data, frames);
 }
 
+static inline void scaleFloatArrayInplace(float* data, size_t start, size_t total, float gain)
+{
+    size_t i = start;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const float32x4_t vg = vdupq_n_f32(gain);
+    for (; i + 8 <= total; i += 8)
+    {
+        float32x4_t v0 = vld1q_f32(data + i);
+        float32x4_t v1 = vld1q_f32(data + i + 4);
+        vst1q_f32(data + i, vmulq_f32(v0, vg));
+        vst1q_f32(data + i + 4, vmulq_f32(v1, vg));
+    }
+    for (; i + 4 <= total; i += 4)
+        vst1q_f32(data + i, vmulq_f32(vld1q_f32(data + i), vg));
+#endif
+    for (; i < total; ++i)
+        data[i] *= gain;
+}
+
 static void applyRampedGainInterleaved(float* data, size_t frames, float targetGain, float& currentGain)
 {
     if (frames == 0)
@@ -414,9 +436,7 @@ static void applyRampedGainInterleaved(float* data, size_t frames, float targetG
         currentGain = targetGain;
         if (std::fabs(targetGain - 1.0f) <= 1e-6f)
             return;
-        const size_t total = frames * 2;
-        for (size_t i = 0; i < total; ++i)
-            data[i] *= targetGain;
+        scaleFloatArrayInplace(data, 0, frames * 2, targetGain);
         return;
     }
 
@@ -434,12 +454,7 @@ static void applyRampedGainInterleaved(float* data, size_t frames, float targetG
     currentGain = targetGain;
 
     if (rampFrames < frames && std::fabs(targetGain - 1.0f) > 1e-6f)
-    {
-        const size_t start = rampFrames * 2;
-        const size_t total = frames * 2;
-        for (size_t i = start; i < total; ++i)
-            data[i] *= targetGain;
-    }
+        scaleFloatArrayInplace(data, rampFrames * 2, frames * 2, targetGain);
 }
 
 static void processPostChain(JamesDspWrapper* wrapper, float* data, size_t frames)
@@ -785,7 +800,43 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_processFloatDir
     );
 
     jint nonFiniteCount = 0;
-    for (size_t i = 0; i < samples; ++i)
+    size_t i = 0;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    const uint32x4_t vExpMask = vdupq_n_u32(0x7F800000u);
+    const float32x4_t vOne = vdupq_n_f32(1.0f);
+    const float32x4_t vNegOne = vdupq_n_f32(-1.0f);
+    for (; i + 4 <= samples; i += 4)
+    {
+        float32x4_t v = vld1q_f32(buf + i);
+        uint32x4_t bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(v), vExpMask), vExpMask);
+        uint32x2_t badOr = vorr_u32(vget_low_u32(bad), vget_high_u32(bad));
+        if ((vget_lane_u32(badOr, 0) | vget_lane_u32(badOr, 1)) == 0u)
+        {
+            vst1q_f32(buf + i, vmaxq_f32(vminq_f32(v, vOne), vNegOne));
+        }
+        else
+        {
+            for (size_t k = 0; k < 4; ++k)
+            {
+                float s = buf[i + k];
+                if (!std::isfinite(s))
+                {
+                    buf[i + k] = 0.0f;
+                    nonFiniteCount++;
+                }
+                else if (s > 1.0f)
+                {
+                    buf[i + k] = 1.0f;
+                }
+                else if (s < -1.0f)
+                {
+                    buf[i + k] = -1.0f;
+                }
+            }
+        }
+    }
+#endif
+    for (; i < samples; ++i)
     {
         float s = buf[i];
         if (!std::isfinite(s))
@@ -957,6 +1008,7 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
                                                                              jint irChannels, jint irFrames)
 {
     DECLARE_DSP_B
+    std::lock_guard<std::mutex> cfgLock(wrapper->convolverConfigMutex);
 
     int success = 1;
     if (impulseResponse == nullptr || env->GetArrayLength(impulseResponse) <= 0 ||
@@ -978,8 +1030,6 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
     {
         LOGD("JamesDspWrapper::setConvolver: Impulse response loaded: channels=%d, frames=%d", irChannels, irFrames);
 
-        Convolver1DDisable(dsp);
-
         auto* nativeImpulse = env->GetFloatArrayElements(impulseResponse, nullptr);
         if (nativeImpulse == nullptr)
         {
@@ -987,10 +1037,10 @@ Java_me_timschneeberger_rootlessjamesdsp_interop_JamesDspWrapper_setConvolver(JN
         }
         else
         {
-            if (wrapper->configuredBlockSize >= 64)
-            {
-                dsp->blockSize = static_cast<size_t>(wrapper->configuredBlockSize);
-            }
+            // JamesDSPInit already initializes dsp->blockSize to safeBlockSize; avoid
+            // mutating it from a config thread concurrently with pfloat32Multiplexed.
+            // Build new convolver off-lock; Convolver1DLoadImpulseResponse swaps
+            // pointers under a brief jdsp_lock and frees the old convolver off-lock.
             success = Convolver1DLoadImpulseResponse(dsp, nativeImpulse, irChannels, irFrames, 1);
             env->ReleaseFloatArrayElements(impulseResponse, nativeImpulse, JNI_ABORT);
         }

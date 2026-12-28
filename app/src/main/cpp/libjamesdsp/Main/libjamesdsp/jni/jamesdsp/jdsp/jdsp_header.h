@@ -656,6 +656,7 @@ typedef struct dspsys
 	void(*processInt24PackedMultiplexd)(struct dspsys*, uint8_t*, uint8_t*, size_t);
 	void(*processFloatMultiplexd)(struct dspsys*, float*, float*, size_t);
 	// Blobs(resampled)
+	float blobsSampleRate;
 	int blobsResampledLen;
 	float *blobsCh1[3];
 	float *blobsCh2[3];
@@ -664,6 +665,7 @@ typedef struct dspsys
 	int frameLenSVirResampled;
 	float *hrtfblobsResampled[4];
 	tmpIRData impulseResponseStorage;
+	uint64_t convGeneration;
 	// Mutex lock(pthread)
 	int isMutexSuccess;
 	pthread_mutex_t m_in_processing;
@@ -681,12 +683,14 @@ extern void jdsp_lock(JamesDSPLib *jdsp);
 extern void jdsp_unlock(JamesDSPLib *jdsp);
 extern void JamesDSPFree(JamesDSPLib *jdsp);
 extern void JamesDSPInit(JamesDSPLib *jdsp, int blockSizeMax, float sample_rate);
+extern void JamesDSPEnsureBlobs(JamesDSPLib *jdsp);
 extern void JamesDSPSetPostGain(JamesDSPLib *jdsp, double pGaindB);
 extern void JamesDSPSetOutputControlEnabled(JamesDSPLib *jdsp, int enable);
 extern void JamesDSPSetSmoothVolumeGain(JamesDSPLib *jdsp, double gainDb);
 extern int JamesDSPGetMutexStatus(JamesDSPLib *jdsp);
 extern void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRefresh);
 extern int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, unsigned int *seg2Len);
+extern int selectConvPartitionsForParams(size_t blockSize, float fs, unsigned int impulseLengthActual, unsigned int *seg2Len);
 // Limiter
 extern void JLimiterSetCoefficients(JamesDSPLib *jdsp, double thresholddB, double msRelease);
 extern void JLimiterInit(JamesDSPLib *jdsp);

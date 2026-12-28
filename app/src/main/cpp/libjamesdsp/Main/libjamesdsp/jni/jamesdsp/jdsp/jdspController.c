@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include "Effects/eel2/dr_flac.h"
 #include "Effects/eel2/ns-eel.h"
+#include "Effects/eel2/numericSys/FFTConvolverKernels.h"
 #include "jdsp_header.h"
 #define TAG "EffectDSPMain"
 
@@ -177,12 +178,12 @@ void *convBench(void *arg)
 	return 0;
 }
 unsigned int next_pow_2(unsigned int x);
-int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, unsigned int *seg2Len)
+int selectConvPartitionsForParams(size_t blockSize, float fs, unsigned int impulseLengthActual, unsigned int *seg2Len)
 {
 	double tau_s, tau_m;
 	int mflen_best = 256;
 	int num_s, num_m;
-	int latency = (int)next_pow_2((unsigned int)(jdsp->blockSize > 0 ? jdsp->blockSize : 64));
+	int latency = (int)next_pow_2((unsigned int)(blockSize > 0 ? blockSize : 64));
 	// Starts as the single-segment type, so a loop that never runs, or a
 	// prediction that is NaN or huge, cannot return an uninitialised value.
 	int type_best = 1, begin_m, end_m;
@@ -211,7 +212,7 @@ int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, un
 			num_m = 1;
 		tau_s = convbench_c0[s] + convbench_c1[s] * num_s;
 		tau_m = convbench_c0[s + m] + convbench_c1[s + m] * num_m;
-		cpu_load = 400.0 * (tau_s * mflen / latency + tau_m) * jdsp->fs / (double)mflen;
+		cpu_load = 400.0 * (tau_s * mflen / latency + tau_m) * fs / (double)mflen;
 		if (cpu_load < cpu_load_best)
 		{
 			cpu_load_best = cpu_load;
@@ -222,7 +223,7 @@ int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, un
 	// performance prediction with 1 segment length
 	num_s = (int)ceil(impulseLengthActual / (double)latency);
 	tau_s = convbench_c0[s] + convbench_c1[s] * num_s;
-	cpu_load = 400.0 * tau_s * jdsp->fs / (double)latency;
+	cpu_load = 400.0 * tau_s * fs / (double)latency;
 	if (cpu_load < cpu_load_best)
 	{
 		cpu_load_best = cpu_load;
@@ -230,6 +231,10 @@ int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, un
 	}
 	*seg2Len = mflen_best;
 	return type_best;
+}
+int selectConvPartitions(JamesDSPLib *jdsp, unsigned int impulseLengthActual, unsigned int *seg2Len)
+{
+	return selectConvPartitionsForParams(jdsp->blockSize, jdsp->fs, impulseLengthActual, seg2Len);
 }
 void JamesDSPGlobalMemoryAllocation()
 {
@@ -333,8 +338,27 @@ void JamesDSPRefreshConvolutions(JamesDSPLib *jdsp, char refreshAll)
 #ifdef DEBUG
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Buffer size changed, update convolution object to maximize performance");
 #endif
-	if (jdsp->impulseResponseStorage.impulseResponse)
-		Convolver1DLoadImpulseResponse(jdsp, jdsp->impulseResponseStorage.impulseResponse, jdsp->impulseResponseStorage.impChannels, jdsp->impulseResponseStorage.impulseLengthActual, 0);
+	float *irCopy = NULL;
+	unsigned int irCh = 0;
+	size_t irLen = 0;
+	jdsp_lock(jdsp);
+	if (jdsp->impulseResponseStorage.impulseResponse &&
+		jdsp->impulseResponseStorage.impChannels > 0 &&
+		jdsp->impulseResponseStorage.impulseLengthActual > 0)
+	{
+		irCh = jdsp->impulseResponseStorage.impChannels;
+		irLen = jdsp->impulseResponseStorage.impulseLengthActual;
+		size_t irBytes = (size_t)irCh * irLen * sizeof(float);
+		irCopy = (float *)malloc(irBytes);
+		if (irCopy)
+			memcpy(irCopy, jdsp->impulseResponseStorage.impulseResponse, irBytes);
+	}
+	jdsp_unlock(jdsp);
+	if (irCopy)
+	{
+		Convolver1DLoadImpulseResponse(jdsp, irCopy, irCh, irLen, 0);
+		free(irCopy);
+	}
 	jdsp->crossfeedForceRefresh = 1;
 	CrossfeedEnable(jdsp, jdsp->crossfeedEnabled);
 	if (refreshAll)
@@ -370,32 +394,21 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 	// Sub-Harmonic Expander
 	if (jdsp->subHarmonicExpanderEnabled)
 		SubHarmonicExpanderProcess(jdsp, n);
-	// Input / Compressor
-	// Locked: a settings change re-runs FFTCompanderInit on this state
-	// (transform, lengths, windows, function pointer), and a block
-	// running on the half-built result jumped through a stale pointer
-	// with the new lengths and read gigabytes out of bounds.
+	// Input / Compressor through Crossfeed share a single lock acquisition per block
+	// so the realtime thread avoids 5 separate mutex lock/unlock pairs and sees a
+	// consistent snapshot across equalizer, LiveProg, convolver, DDC, and crossfeed.
 	jdsp_lock(jdsp);
 	if (jdsp->compEnabled)
 		CompressorProcess(jdsp, n);
-	jdsp_unlock(jdsp);
 	// IIR bass boost
 	if (jdsp->bassBoostEnabled)
 		BassBoostProcess(jdsp, n);
 	// Equalizer
-	// Locked: the convolver is rebuilt and refreshed from the settings
-	// thread, and a block must not run through it halfway.
-	jdsp_lock(jdsp);
 	if (jdsp->equalizerEnabled)
 		MultimodalEqualizerProcess(jdsp, n);
-	jdsp_unlock(jdsp);
 	// Arbitrary magnitude eq
-	// Locked for the same reason as the equalizer above.
-	jdsp_lock(jdsp);
 	if (jdsp->arbitraryMagEnabled)
 		ArbitraryResponseEqualizerProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	jdsp_lock(jdsp);
 	int runLiveBefore = (jdsp->liveprogBeforeConvolver || (jdsp->convolverEnabled && jdsp->conv.isDual8ch));
 	if (runLiveBefore && jdsp->liveprogEnabled)
 		LiveProgProcess(jdsp, n);
@@ -409,12 +422,7 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 	// Live programmable (legacy post-convolver order when toggle is off and not Dual 8ch)
 	if (!runLiveBefore && jdsp->liveprogEnabled)
 		LiveProgProcess(jdsp, n);
-	jdsp_unlock(jdsp);
 	// BS2B
-	// Locked like the convolver: CrossfeedEnable frees and rebuilds these
-	// convolvers from the settings thread, and a block running through
-	// them meanwhile read freed memory or a null pointer.
-	jdsp_lock(jdsp);
 	if (jdsp->crossfeedEnabled)
 		CrossfeedProcess(jdsp, n);
 	jdsp_unlock(jdsp);
@@ -427,8 +435,44 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 	// Output. Smooth volume stays unconditional (root-mode volume control);
 	// the output control switch gates the user-facing post gain and limiter.
 	float outGain = jdsp->smoothVolumeGain;
-	if (jdsp->outputControlEnabled)
-		outGain *= jdsp->postGain;
+	if (!jdsp->outputControlEnabled)
+	{
+		float * __restrict outL = jdsp->tmpBuffer[0];
+		float * __restrict outR = jdsp->tmpBuffer[1];
+		const int applyGain = (fabsf(outGain - 1.0f) > 1e-6f);
+		size_t i = 0;
+#if JDSP_HAS_NEON
+		const uint32x4_t vExpMask = vdupq_n_u32(0x7F800000u);
+		const float32x4_t vGain = vdupq_n_f32(outGain);
+		for (; i + 4 <= n; i += 4)
+		{
+			float32x4_t xL = vld1q_f32(outL + i);
+			float32x4_t xR = vld1q_f32(outR + i);
+			if (applyGain)
+			{
+				xL = vmulq_f32(xL, vGain);
+				xR = vmulq_f32(xR, vGain);
+			}
+			uint32x4_t badL = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(xL), vExpMask), vExpMask);
+			uint32x4_t badR = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(xR), vExpMask), vExpMask);
+			xL = vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(xL), badL));
+			xR = vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(xR), badR));
+			vst1q_f32(outL + i, xL);
+			vst1q_f32(outR + i, xR);
+		}
+#endif
+		for (; i < n; i++)
+		{
+			float xL = applyGain ? (outL[i] * outGain) : outL[i];
+			float xR = applyGain ? (outR[i] * outGain) : outR[i];
+			if (!isfinite(xL)) xL = 0.0f;
+			if (!isfinite(xR)) xR = 0.0f;
+			outL[i] = xL;
+			outR[i] = xR;
+		}
+		return;
+	}
+	outGain *= jdsp->postGain;
 	for (size_t i = 0; i < n; i++)
 	{
 		float xL = jdsp->tmpBuffer[0][i] * outGain;
@@ -439,132 +483,23 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 		// the limiter sees it.
 		if (!isfinite(xL)) xL = 0.0f;
 		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->outputControlEnabled)
-		{
-			float rect1 = fabsf(xL);
-			float rect2 = fabsf(xR);
-			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
-			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
-		}
+		float rect1 = fabsf(xL);
+		float rect2 = fabsf(xR);
+		float maxLR = max(rect1, rect2);
+		if (maxLR < jdsp->limiter.threshold)
+			maxLR = jdsp->limiter.threshold;
+		if (maxLR > jdsp->limiter.envOverThreshold)
+			jdsp->limiter.envOverThreshold = maxLR;
 		else
-		{
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
-		}
+			jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
+		float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
+		jdsp->tmpBuffer[0][i] = xL * gR;
+		jdsp->tmpBuffer[1][i] = xR * gR;
 	}
 }
 void JamesDSPProcessCheckBenchmarkReady(JamesDSPLib *jdsp, size_t n)
 {
-	// Analog modelling
-	if (jdsp->tubeEnabled)
-		VacuumTubeProcess(jdsp, n);
-	// NOS R2R Simulator
-	if (jdsp->nosR2REnabled)
-		NosR2RProcess(jdsp, n);
-	// Harmonic Expander
-	if (jdsp->harmonicExpanderEnabled)
-		HarmonicExpanderProcess(jdsp, n);
-	// Sub-Harmonic Expander
-	if (jdsp->subHarmonicExpanderEnabled)
-		SubHarmonicExpanderProcess(jdsp, n);
-	// Input / Compressor
-	// Locked: a settings change re-runs FFTCompanderInit on this state
-	// (transform, lengths, windows, function pointer), and a block
-	// running on the half-built result jumped through a stale pointer
-	// with the new lengths and read gigabytes out of bounds.
-	jdsp_lock(jdsp);
-	if (jdsp->compEnabled)
-		CompressorProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	// IIR bass boost
-	if (jdsp->bassBoostEnabled)
-		BassBoostProcess(jdsp, n);
-	// Equalizer
-	// Locked: the convolver is rebuilt and refreshed from the settings
-	// thread, and a block must not run through it halfway.
-	jdsp_lock(jdsp);
-	if (jdsp->equalizerEnabled)
-		MultimodalEqualizerProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	// Arbitrary magnitude eq
-	// Locked for the same reason as the equalizer above.
-	jdsp_lock(jdsp);
-	if (jdsp->arbitraryMagEnabled)
-		ArbitraryResponseEqualizerProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	jdsp_lock(jdsp);
-	int runLiveBefore = (jdsp->liveprogBeforeConvolver || (jdsp->convolverEnabled && jdsp->conv.isDual8ch));
-	if (runLiveBefore && jdsp->liveprogEnabled)
-		LiveProgProcess(jdsp, n);
-	// Convolver
-	if (jdsp->convolverEnabled)
-		if (jdsp->conv.process)
-			jdsp->conv.process(jdsp, n);
-	// Viper DDC
-	if (jdsp->ddcEnabled)
-		DDCProcess(jdsp, n);
-	// Live programmable (legacy post-convolver order when toggle is off and not Dual 8ch)
-	if (!runLiveBefore && jdsp->liveprogEnabled)
-		LiveProgProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	// BS2B
-	// Locked like the convolver: CrossfeedEnable frees and rebuilds these
-	// convolvers from the settings thread, and a block running through
-	// them meanwhile read freed memory or a null pointer.
-	jdsp_lock(jdsp);
-	if (jdsp->crossfeedEnabled)
-		CrossfeedProcess(jdsp, n);
-	jdsp_unlock(jdsp);
-	// Stereo widening
-	if (jdsp->sterEnhEnabled)
-		StereoEnhancementProcess(jdsp, n);
-	// Reverb
-	if (jdsp->reverbEnabled)
-		ReverbProcess(jdsp, n);
-	// Output. Smooth volume stays unconditional (root-mode volume control);
-	// the output control switch gates the user-facing post gain and limiter.
-	float outGain = jdsp->smoothVolumeGain;
-	if (jdsp->outputControlEnabled)
-		outGain *= jdsp->postGain;
-	for (size_t i = 0; i < n; i++)
-	{
-		float xL = jdsp->tmpBuffer[0][i] * outGain;
-		float xR = jdsp->tmpBuffer[1][i] * outGain;
-		// A non-finite sample latched the limiter for good: once its envelope
-		// is Inf the gain is 0 (silence) and once it is NaN every sample out
-		// is NaN, and nothing but a new engine reset it. Drop it here, before
-		// the limiter sees it.
-		if (!isfinite(xL)) xL = 0.0f;
-		if (!isfinite(xR)) xR = 0.0f;
-		if (jdsp->outputControlEnabled)
-		{
-			float rect1 = fabsf(xL);
-			float rect2 = fabsf(xR);
-			float maxLR = max(rect1, rect2);
-			if (maxLR < jdsp->limiter.threshold)
-				maxLR = jdsp->limiter.threshold;
-			if (maxLR > jdsp->limiter.envOverThreshold)
-				jdsp->limiter.envOverThreshold = maxLR;
-			else
-				jdsp->limiter.envOverThreshold = maxLR + jdsp->limiter.relCoef * (jdsp->limiter.envOverThreshold - maxLR);
-			float gR = jdsp->limiter.threshold / jdsp->limiter.envOverThreshold;
-			jdsp->tmpBuffer[0][i] = xL * gR;
-			jdsp->tmpBuffer[1][i] = xR * gR;
-		}
-		else
-		{
-			jdsp->tmpBuffer[0][i] = xL;
-			jdsp->tmpBuffer[1][i] = xR;
-		}
-	}
+	JamesDSPProcess(jdsp, n);
 	if (benchmarkCompletionFlag == 1)
 	{
 #ifdef DEBUG
@@ -1076,13 +1011,27 @@ void pfloat32Multiplexed(JamesDSPLib *jdsp, float *x, float *y, size_t n)
 		JamesDSPReallocateBlock(jdsp, n);
 	if (jdsp->blockSize != n)
 	{
+		jdsp_lock(jdsp);
 		jdsp->blockSize = n;
+		jdsp_unlock(jdsp);
 		JamesDSPRefreshConvolutions(jdsp, 1);
 	}
-	for (size_t i = 0; i < n; i++)
+	float * __restrict dstL = jdsp->tmpBuffer[0];
+	float * __restrict dstR = jdsp->tmpBuffer[1];
+	const float * __restrict src = x;
+	size_t i = 0;
+#if JDSP_HAS_NEON
+	for (; i + 4 <= n; i += 4)
 	{
-		jdsp->tmpBuffer[0][i] = x[i << 1];
-		jdsp->tmpBuffer[1][i] = x[(i << 1) + 1];
+		float32x4x2_t lr = vld2q_f32(src + (i << 1));
+		vst1q_f32(dstL + i, lr.val[0]);
+		vst1q_f32(dstR + i, lr.val[1]);
+	}
+#endif
+	for (; i < n; i++)
+	{
+		dstL[i] = src[i << 1];
+		dstR[i] = src[(i << 1) + 1];
 	}
 	if (jdsp->enableASRC)
 	{
@@ -1092,10 +1041,23 @@ void pfloat32Multiplexed(JamesDSPLib *jdsp, float *x, float *y, size_t n)
 	}
 	else
 		jdsp->processInternal(jdsp, n);
-	for (size_t i = 0; i < n; i++)
+	dstL = jdsp->tmpBuffer[0];
+	dstR = jdsp->tmpBuffer[1];
+	float * __restrict dst = y;
+	i = 0;
+#if JDSP_HAS_NEON
+	for (; i + 4 <= n; i += 4)
 	{
-		y[i << 1] = jdsp->tmpBuffer[0][i];
-		y[(i << 1) + 1] = jdsp->tmpBuffer[1][i];
+		float32x4x2_t lr;
+		lr.val[0] = vld1q_f32(dstL + i);
+		lr.val[1] = vld1q_f32(dstR + i);
+		vst2q_f32(dst + (i << 1), lr);
+	}
+#endif
+	for (; i < n; i++)
+	{
+		dst[i << 1] = dstL[i];
+		dst[(i << 1) + 1] = dstR[i];
 	}
 }
 extern void JamesDSPOfflineResampling(float const *in, float *out, size_t lenIn, size_t lenOut, int channels, double src_ratio);
@@ -1306,7 +1268,7 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 		for (int j = 0; j < ((n > 1) ? (n / (i + 1)) : (128)); j++)
 			randXorshift(jdsp->rndstate);
 	}
-	JamesDSPRefreshBlob(jdsp, (double)jdsp->fs);
+	jdsp->blobsSampleRate = 0.0f;
 	jdsp->rndstate[1] = (uint64_t)(randXorshift(jdsp->rndstate) * 2.0);
 #ifdef DEBUG
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Printing benchmark data start");
@@ -1314,6 +1276,13 @@ void JamesDSPInit(JamesDSPLib *jdsp, int n, float sample_rate)
 		__android_log_print(ANDROID_LOG_INFO, TAG, "%1.7lf,%1.7lf", convbench_c0[s], convbench_c1[s]);
 	__android_log_print(ANDROID_LOG_INFO, TAG, "Printing benchmark data end");
 #endif
+}
+void JamesDSPEnsureBlobs(JamesDSPLib *jdsp)
+{
+	if (jdsp->blobsSampleRate == jdsp->fs && jdsp->blobsCh1[0] && jdsp->hrtfblobsResampled[0])
+		return;
+	JamesDSPRefreshBlob(jdsp, (double)jdsp->fs);
+	jdsp->blobsSampleRate = jdsp->fs;
 }
 void JamesDSPSetPostGain(JamesDSPLib *jdsp, double pGaindB)
 {
@@ -1379,7 +1348,15 @@ void JamesDSPSetSampleRate(JamesDSPLib *jdsp, float new_sample_rate, int forceRe
 	}
 	if (jdsp->eel.vmFs)
 		*jdsp->eel.vmFs = jdsp->fs;
-	JamesDSPRefreshBlob(jdsp, jdsp->fs);
+	if (jdsp->crossfeedEnabled || jdsp->blobsSampleRate != 0.0f)
+	{
+		JamesDSPRefreshBlob(jdsp, jdsp->fs);
+		jdsp->blobsSampleRate = jdsp->fs;
+	}
+	else
+	{
+		jdsp->blobsSampleRate = 0.0f;
+	}
 	char deferCrossfeed = 0, deferArbEq = 0, deferEqualizer = 0, deferStereo = 0;
 	if (forceRefresh)
 	{
@@ -1462,12 +1439,15 @@ void JamesDSPFree(JamesDSPLib *jdsp)
 	}
 	if (jdsp->impulseResponseStorage.impulseResponse)
 		free(jdsp->impulseResponseStorage.impulseResponse);
-	if (jdsp->isMutexSuccess)
-		pthread_mutex_destroy(&jdsp->m_in_processing);
 	if (jdsp->enableASRC)
 	{
 		FreeIntegerASRCHandler(&jdsp->asrc[0]);
 		FreeIntegerASRCHandler(&jdsp->asrc[1]);
 	}
 	jdsp_unlock(jdsp);
+	if (jdsp->isMutexSuccess)
+	{
+		pthread_mutex_destroy(&jdsp->m_in_processing);
+		jdsp->isMutexSuccess = 0;
+	}
 }

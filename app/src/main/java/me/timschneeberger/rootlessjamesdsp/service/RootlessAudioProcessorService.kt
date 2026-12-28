@@ -1144,12 +1144,15 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         }
 
         // Clamp readFrames below the actual AudioRecord FIFO (e.g. 3072 frames on r_submix)
-        // leaving at least one 1024-frame HAL block of margin so input reads never overrun.
-        val readFrames = if (recorder.bufferSizeInFrames > MIN_CAPTURE_READ_FRAMES) {
+        // leaving at least one 1024-frame HAL block of margin so input reads never overrun,
+        // and snap to power-of-two blocks (1024/2048) for optimal FFT convolver efficiency.
+        val readFrames = if (encoding == AudioEncoding.PcmFloat) {
+            snapToPowerOfTwoBlock(initialReadFrames, MAX_CAPTURE_READ_FRAMES)
+        } else if (recorder.bufferSizeInFrames > MIN_CAPTURE_READ_FRAMES) {
             val safeMaxFrames = (recorder.bufferSizeInFrames - 1024).coerceAtLeast(MIN_CAPTURE_READ_FRAMES)
-            minOf(initialReadFrames, safeMaxFrames)
+            snapToPowerOfTwoBlock(minOf(initialReadFrames, safeMaxFrames), safeMaxFrames)
         } else {
-            initialReadFrames
+            snapToPowerOfTwoBlock(initialReadFrames, MAX_CAPTURE_READ_FRAMES)
         }
         val readSamples = readFrames * 2 // 2 канала
 
@@ -1440,7 +1443,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
                         if (validSamples > 0) {
                             tracer.onRead(recorder, shortBuffer, validSamples)
-                            if (isSilentBlockShort(shortBuffer, validSamples)) {
+                            val isQuiet = isSilentBlockShort(shortBuffer, validSamples)
+                            if (isQuiet) {
                                 if (consecutiveSilentBlocks == 0)
                                     gapStartAt = android.os.SystemClock.elapsedRealtime()
                                 consecutiveSilentBlocks++
@@ -1459,7 +1463,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             // capture keeps running, so the first non-silent
                             // block below resumes playback without losing it.
                             val bufferSecs = validSamples / 2.0 / sampleRate
-                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentShort(shortBuffer, validSamples), bufferSecs)) {
+                            if (updateSilenceGate(suspendOnIdle && isQuiet && isDigitallySilentShort(shortBuffer, validSamples), bufferSecs)) {
                                 if (!bufferGated) {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
@@ -1583,7 +1587,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                         val validSamples = AudioOutputGuard.alignEvenSampleCount(samples)
                         if (validSamples > 0) {
                             tracer.onRead(recorder, floatBuffer, validSamples)
-                            if (isSilentBlock(floatBuffer, validSamples)) {
+                            val isQuiet = isSilentBlock(floatBuffer, validSamples)
+                            if (isQuiet) {
                                 if (consecutiveSilentBlocks == 0)
                                     gapStartAt = android.os.SystemClock.elapsedRealtime()
                                 consecutiveSilentBlocks++
@@ -1602,7 +1607,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                             // capture keeps running, so the first non-silent
                             // block below resumes playback without losing it.
                             val bufferSecs = validSamples / 2.0 / sampleRate
-                            if (updateSilenceGate(suspendOnIdle && isDigitallySilentFloat(floatBuffer, validSamples), bufferSecs)) {
+                            if (updateSilenceGate(suspendOnIdle && isQuiet && isDigitallySilentFloat(floatBuffer, validSamples), bufferSecs)) {
                                 if (!bufferGated) {
                                     bufferGated = true
                                     if (track.playState != AudioTrack.PLAYSTATE_STOPPED)
@@ -2069,7 +2074,8 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     val validBytes = validSamples * Float.SIZE_BYTES
 
                     tracer.beginBlock()
-                    if (isSilentDirectFloat(workFloatView, validSamples)) {
+                    val isQuiet = isSilentDirectFloat(workFloatView, validSamples)
+                    if (isQuiet) {
                         if (consecutiveSilentBlocks == 0) {
                             gapStartAt = SystemClock.elapsedRealtime()
                         }
@@ -2086,7 +2092,7 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
                     }
 
                     val bufferSecs = validFrames.toDouble() / sampleRate.toDouble()
-                    if (updateSilenceGate(suspendOnIdle && isDigitallySilentDirectFloat(workFloatView, validSamples), bufferSecs)) {
+                    if (updateSilenceGate(suspendOnIdle && isQuiet && isDigitallySilentDirectFloat(workFloatView, validSamples), bufferSecs)) {
                         if (!bufferGated) {
                             bufferGated = true
                             if (track.playState != AudioTrack.PLAYSTATE_STOPPED) {
@@ -3439,8 +3445,16 @@ class RootlessAudioProcessorService : BaseAudioProcessorService() {
         private const val MIC_CONFLICT_RETRY_DELAY_MS = 1000L
         private const val AUDIO_SOURCE_REMOTE_SUBMIX = 8
         private const val PREFILL_CHUNK_FRAMES = 480
-        private const val MIN_CAPTURE_READ_FRAMES = 960
+        private const val MIN_CAPTURE_READ_FRAMES = 1024
         private const val MAX_CAPTURE_READ_FRAMES = 2048
+
+        private fun snapToPowerOfTwoBlock(frames: Int, maxAllowed: Int): Int {
+            return when {
+                frames >= 1536 && maxAllowed >= 2048 -> 2048
+                maxAllowed >= 1024 -> 1024
+                else -> frames.coerceAtLeast(512)
+            }
+        }
 
         const val SESSION_LOSS_MAX_RETRIES = 1
 

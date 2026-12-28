@@ -33,6 +33,7 @@ typedef struct
     // Lazily allocated on first enable via lazyInitMutex + release/acquire atomics
     // so unused effects consume zero heap memory and zero audio-thread overhead.
     std::mutex lazyInitMutex;
+    std::mutex convolverConfigMutex;
     std::atomic<LoudnessCorrectionProcessor*> loudnessCorrection{nullptr};
     std::atomic<dynamicEq_t*> dynamicEq{nullptr};
     std::atomic<lufs_normalizer_t*> lufsNormalizer{nullptr};

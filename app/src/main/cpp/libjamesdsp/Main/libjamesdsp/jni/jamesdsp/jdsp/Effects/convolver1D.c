@@ -4,52 +4,62 @@
 #include <math.h>
 #include <float.h>
 #include "../jdsp_header.h"
+#include "eel2/numericSys/FFTConvolverKernels.h"
+
 void Convolver1DEnable(JamesDSPLib *jdsp)
 {
+	jdsp_lock(jdsp);
 	if (jdsp->conv.process)
 		jdsp->convolverEnabled = 1;
+	jdsp_unlock(jdsp);
 }
 void Convolver1DDisable(JamesDSPLib *jdsp)
 {
+	jdsp_lock(jdsp);
 	jdsp->convolverEnabled = 0;
+	jdsp_unlock(jdsp);
 }
 void Convolver1DConstructor(JamesDSPLib *jdsp)
 {
 	memset(&jdsp->conv, 0, sizeof(jdsp->conv));
 }
+static void Convolver1DFreeStruct(Convolver1D *conv)
+{
+	if (conv->conv1d2x2_S_S)
+	{
+		FFTConvolver2x2Free(conv->conv1d2x2_S_S);
+		free(conv->conv1d2x2_S_S);
+	}
+	if (conv->conv1d2x2_T_S)
+	{
+		TwoStageFFTConvolver2x2Free(conv->conv1d2x2_T_S);
+		free(conv->conv1d2x2_T_S);
+	}
+	if (conv->conv1d2x4x2_S_S)
+	{
+		FFTConvolver2x4x2Free(conv->conv1d2x4x2_S_S);
+		free(conv->conv1d2x4x2_S_S);
+	}
+	if (conv->conv1d2x4x2_T_S)
+	{
+		TwoStageFFTConvolver2x4x2Free(conv->conv1d2x4x2_T_S);
+		free(conv->conv1d2x4x2_T_S);
+	}
+	if (conv->conv1d2x4x2_S_S_amb)
+	{
+		FFTConvolver2x4x2Free(conv->conv1d2x4x2_S_S_amb);
+		free(conv->conv1d2x4x2_S_S_amb);
+	}
+	if (conv->conv1d2x4x2_T_S_amb)
+	{
+		TwoStageFFTConvolver2x4x2Free(conv->conv1d2x4x2_T_S_amb);
+		free(conv->conv1d2x4x2_T_S_amb);
+	}
+	memset(conv, 0, sizeof(*conv));
+}
 void Convolver1DDestructor(JamesDSPLib *jdsp)
 {
-	if (jdsp->conv.conv1d2x2_S_S)
-	{
-		FFTConvolver2x2Free(jdsp->conv.conv1d2x2_S_S);
-		free(jdsp->conv.conv1d2x2_S_S);
-	}
-	if (jdsp->conv.conv1d2x2_T_S)
-	{
-		TwoStageFFTConvolver2x2Free(jdsp->conv.conv1d2x2_T_S);
-		free(jdsp->conv.conv1d2x2_T_S);
-	}
-	if (jdsp->conv.conv1d2x4x2_S_S)
-	{
-		FFTConvolver2x4x2Free(jdsp->conv.conv1d2x4x2_S_S);
-		free(jdsp->conv.conv1d2x4x2_S_S);
-	}
-	if (jdsp->conv.conv1d2x4x2_T_S)
-	{
-		TwoStageFFTConvolver2x4x2Free(jdsp->conv.conv1d2x4x2_T_S);
-		free(jdsp->conv.conv1d2x4x2_T_S);
-	}
-	if (jdsp->conv.conv1d2x4x2_S_S_amb)
-	{
-		FFTConvolver2x4x2Free(jdsp->conv.conv1d2x4x2_S_S_amb);
-		free(jdsp->conv.conv1d2x4x2_S_S_amb);
-	}
-	if (jdsp->conv.conv1d2x4x2_T_S_amb)
-	{
-		TwoStageFFTConvolver2x4x2Free(jdsp->conv.conv1d2x4x2_T_S_amb);
-		free(jdsp->conv.conv1d2x4x2_T_S_amb);
-	}
-	memset(&jdsp->conv, 0, sizeof(jdsp->conv));
+	Convolver1DFreeStruct(&jdsp->conv);
 }
 void Convolver1DProcessFFTConvolver2x2(JamesDSPLib *jdsp, size_t n)
 {
@@ -82,11 +92,8 @@ void Convolver1DProcessDual8ch_S_S(JamesDSPLib *jdsp, size_t n)
 	}
 	FFTConvolver2x4x2Process(jdsp->conv.conv1d2x4x2_S_S, jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], (unsigned int)n);
 	FFTConvolver2x4x2Process(jdsp->conv.conv1d2x4x2_S_S_amb, jdsp->auxBuffer[0], jdsp->auxBuffer[1], jdsp->auxBuffer[0], jdsp->auxBuffer[1], (unsigned int)n);
-	for (size_t i = 0; i < n; i++)
-	{
-		jdsp->tmpBuffer[0][i] += jdsp->auxBuffer[0][i];
-		jdsp->tmpBuffer[1][i] += jdsp->auxBuffer[1][i];
-	}
+	conv_vec_add_inplace(jdsp->tmpBuffer[0], jdsp->auxBuffer[0], (unsigned int)n);
+	conv_vec_add_inplace(jdsp->tmpBuffer[1], jdsp->auxBuffer[1], (unsigned int)n);
 }
 void Convolver1DProcessDual8ch_T_S(JamesDSPLib *jdsp, size_t n)
 {
@@ -103,149 +110,114 @@ void Convolver1DProcessDual8ch_T_S(JamesDSPLib *jdsp, size_t n)
 	}
 	TwoStageFFTConvolver2x4x2Process(jdsp->conv.conv1d2x4x2_T_S, jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], jdsp->tmpBuffer[0], jdsp->tmpBuffer[1], (unsigned int)n);
 	TwoStageFFTConvolver2x4x2Process(jdsp->conv.conv1d2x4x2_T_S_amb, jdsp->auxBuffer[0], jdsp->auxBuffer[1], jdsp->auxBuffer[0], jdsp->auxBuffer[1], (unsigned int)n);
-	for (size_t i = 0; i < n; i++)
-	{
-		jdsp->tmpBuffer[0][i] += jdsp->auxBuffer[0][i];
-		jdsp->tmpBuffer[1][i] += jdsp->auxBuffer[1][i];
-	}
+	conv_vec_add_inplace(jdsp->tmpBuffer[0], jdsp->auxBuffer[0], (unsigned int)n);
+	conv_vec_add_inplace(jdsp->tmpBuffer[1], jdsp->auxBuffer[1], (unsigned int)n);
 }
 int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, unsigned int impChannels, size_t impulseLengthActual, char updateOld)
 {
-	jdsp_lock(jdsp);
-	if (impChannels != 1 && impChannels != 2 && impChannels != 4 && impChannels != 8)
+	if (!tempImpulseFloat || impulseLengthActual == 0 ||
+		(impChannels != 1 && impChannels != 2 && impChannels != 4 && impChannels != 8))
 	{
-		jdsp_unlock(jdsp);
 		return -2;
 	}
-	Convolver1DDestructor(jdsp);
+
+	/* Snapshot engine parameters briefly under lock so all FFT partitioning,
+	 * slab allocation, and worker thread startup run completely off-lock. */
+	jdsp_lock(jdsp);
+	size_t snapBlockSize = jdsp->blockSize;
+	float snapFs = jdsp->fs;
+	uint64_t snapGen = jdsp->convGeneration;
+	jdsp_unlock(jdsp);
+
+	float *newStorage = NULL;
 	if (updateOld)
 	{
-		if (jdsp->impulseResponseStorage.impulseResponse)
-			free(jdsp->impulseResponseStorage.impulseResponse);
-		jdsp->impulseResponseStorage.impulseResponse = (float *)malloc(impChannels * impulseLengthActual * sizeof(float));
-		if (!jdsp->impulseResponseStorage.impulseResponse)
+		newStorage = (float *)malloc(impChannels * impulseLengthActual * sizeof(float));
+		if (!newStorage)
 		{
+			jdsp_lock(jdsp);
+			jdsp->convolverEnabled = 0;
+			Convolver1D oldConv = jdsp->conv;
+			memset(&jdsp->conv, 0, sizeof(jdsp->conv));
+			if (jdsp->impulseResponseStorage.impulseResponse)
+				free(jdsp->impulseResponseStorage.impulseResponse);
+			jdsp->impulseResponseStorage.impulseResponse = NULL;
 			jdsp->impulseResponseStorage.impChannels = 0;
 			jdsp->impulseResponseStorage.impulseLengthActual = 0;
 			jdsp_unlock(jdsp);
+			Convolver1DFreeStruct(&oldConv);
 			return -2;
 		}
-		memcpy(jdsp->impulseResponseStorage.impulseResponse, tempImpulseFloat, impChannels * impulseLengthActual * sizeof(float));
-		jdsp->impulseResponseStorage.impChannels = impChannels;
-		jdsp->impulseResponseStorage.impulseLengthActual = impulseLengthActual;
+		memcpy(newStorage, tempImpulseFloat, impChannels * impulseLengthActual * sizeof(float));
 	}
-	Convolver1DConstructor(jdsp);
-	float **finalImpulse = (float**)malloc(impChannels * sizeof(float*));
+
+	Convolver1D newConv;
+	memset(&newConv, 0, sizeof(newConv));
+	float **finalImpulse = (float **)calloc(impChannels, sizeof(float *));
 	int ret = 1;
 	if (!finalImpulse)
 	{
 		ret = 0;
-		goto bufDeleteAndUnlock;
+		goto finalize;
 	}
-	memset(finalImpulse, 0, impChannels * sizeof(float*));
 	for (unsigned int i = 0; i < impChannels; i++)
 	{
-		float* channelbuf = (float*)malloc(impulseLengthActual * sizeof(float));
+		float *channelbuf = (float *)malloc(impulseLengthActual * sizeof(float));
 		if (!channelbuf)
 		{
 			ret = 0;
-			goto bufDeleteAndUnlock;
+			goto finalize;
 		}
-		float* p = tempImpulseFloat + i;
-		for (unsigned int j = 0; j < impulseLengthActual; j++)
+		float *p = tempImpulseFloat + i;
+		for (size_t j = 0; j < impulseLengthActual; j++)
 			channelbuf[j] = p[j * impChannels];
 		finalImpulse[i] = channelbuf;
 	}
+
 	unsigned int seg2Len = 0;
-	if (selectConvPartitions(jdsp, impulseLengthActual, &seg2Len) == 1)
+	if (selectConvPartitionsForParams(snapBlockSize, snapFs, (unsigned int)impulseLengthActual, &seg2Len) == 1)
 	{
 		if (impChannels == 1)
 		{
-			jdsp->conv.conv1d2x2_S_S = (FFTConvolver2x2*)malloc(sizeof(FFTConvolver2x2));
-			if (!jdsp->conv.conv1d2x2_S_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			FFTConvolver2x2Init(jdsp->conv.conv1d2x2_S_S);
-			ret = FFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[0], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessFFTConvolver2x2;
+			newConv.conv1d2x2_S_S = (FFTConvolver2x2 *)malloc(sizeof(FFTConvolver2x2));
+			if (!newConv.conv1d2x2_S_S) { ret = 0; goto finalize; }
+			FFTConvolver2x2Init(newConv.conv1d2x2_S_S);
+			ret = FFTConvolver2x2LoadImpulseResponse(newConv.conv1d2x2_S_S, (unsigned int)snapBlockSize, finalImpulse[0], finalImpulse[0], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessFFTConvolver2x2;
 		}
-		if (impChannels == 2)
+		else if (impChannels == 2)
 		{
-			jdsp->conv.conv1d2x2_S_S = (FFTConvolver2x2*)malloc(sizeof(FFTConvolver2x2));
-			if (!jdsp->conv.conv1d2x2_S_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			FFTConvolver2x2Init(jdsp->conv.conv1d2x2_S_S);
-			ret = FFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[1], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessFFTConvolver2x2;
+			newConv.conv1d2x2_S_S = (FFTConvolver2x2 *)malloc(sizeof(FFTConvolver2x2));
+			if (!newConv.conv1d2x2_S_S) { ret = 0; goto finalize; }
+			FFTConvolver2x2Init(newConv.conv1d2x2_S_S);
+			ret = FFTConvolver2x2LoadImpulseResponse(newConv.conv1d2x2_S_S, (unsigned int)snapBlockSize, finalImpulse[0], finalImpulse[1], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessFFTConvolver2x2;
 		}
-		if (impChannels == 4)
+		else if (impChannels == 4)
 		{
-			jdsp->conv.conv1d2x4x2_S_S = (FFTConvolver2x4x2*)malloc(sizeof(FFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_S_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			FFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_S_S);
-			ret = FFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessFFTConvolver2x4x2;
+			newConv.conv1d2x4x2_S_S = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_S_S) { ret = 0; goto finalize; }
+			FFTConvolver2x4x2Init(newConv.conv1d2x4x2_S_S);
+			ret = FFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_S_S, (unsigned int)snapBlockSize, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessFFTConvolver2x4x2;
 		}
-		if (impChannels == 8)
+		else if (impChannels == 8)
 		{
-			jdsp->conv.conv1d2x4x2_S_S = (FFTConvolver2x4x2*)malloc(sizeof(FFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_S_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			FFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_S_S);
-			ret = FFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_S_S, (unsigned int)jdsp->blockSize, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.conv1d2x4x2_S_S_amb = (FFTConvolver2x4x2*)malloc(sizeof(FFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_S_S_amb)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			FFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_S_S_amb);
-			ret = FFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_S_S_amb, (unsigned int)jdsp->blockSize, finalImpulse[4], finalImpulse[5], finalImpulse[6], finalImpulse[7], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.isDual8ch = 1;
-			jdsp->conv.process = Convolver1DProcessDual8ch_S_S;
+			newConv.conv1d2x4x2_S_S = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_S_S) { ret = 0; goto finalize; }
+			FFTConvolver2x4x2Init(newConv.conv1d2x4x2_S_S);
+			ret = FFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_S_S, (unsigned int)snapBlockSize, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.conv1d2x4x2_S_S_amb = (FFTConvolver2x4x2 *)malloc(sizeof(FFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_S_S_amb) { ret = 0; goto finalize; }
+			FFTConvolver2x4x2Init(newConv.conv1d2x4x2_S_S_amb);
+			ret = FFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_S_S_amb, (unsigned int)snapBlockSize, finalImpulse[4], finalImpulse[5], finalImpulse[6], finalImpulse[7], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.isDual8ch = 1;
+			newConv.process = Convolver1DProcessDual8ch_S_S;
 		}
 	}
 	else
@@ -254,104 +226,93 @@ int Convolver1DLoadImpulseResponse(JamesDSPLib *jdsp, float *tempImpulseFloat, u
 			seg2Len = 1;
 		if (impChannels == 1)
 		{
-			jdsp->conv.conv1d2x2_T_S = (TwoStageFFTConvolver2x2*)malloc(sizeof(TwoStageFFTConvolver2x2));
-			if (!jdsp->conv.conv1d2x2_T_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			TwoStageFFTConvolver2x2Init(jdsp->conv.conv1d2x2_T_S);
-			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[0], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
+			newConv.conv1d2x2_T_S = (TwoStageFFTConvolver2x2 *)malloc(sizeof(TwoStageFFTConvolver2x2));
+			if (!newConv.conv1d2x2_T_S) { ret = 0; goto finalize; }
+			TwoStageFFTConvolver2x2Init(newConv.conv1d2x2_T_S);
+			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(newConv.conv1d2x2_T_S, (unsigned int)snapBlockSize, seg2Len, finalImpulse[0], finalImpulse[0], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
 		}
-		if (impChannels == 2)
+		else if (impChannels == 2)
 		{
-			jdsp->conv.conv1d2x2_T_S = (TwoStageFFTConvolver2x2*)malloc(sizeof(TwoStageFFTConvolver2x2));
-			if (!jdsp->conv.conv1d2x2_T_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			TwoStageFFTConvolver2x2Init(jdsp->conv.conv1d2x2_T_S);
-			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(jdsp->conv.conv1d2x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[1], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
+			newConv.conv1d2x2_T_S = (TwoStageFFTConvolver2x2 *)malloc(sizeof(TwoStageFFTConvolver2x2));
+			if (!newConv.conv1d2x2_T_S) { ret = 0; goto finalize; }
+			TwoStageFFTConvolver2x2Init(newConv.conv1d2x2_T_S);
+			ret = TwoStageFFTConvolver2x2LoadImpulseResponse(newConv.conv1d2x2_T_S, (unsigned int)snapBlockSize, seg2Len, finalImpulse[0], finalImpulse[1], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessTwoStageFFTConvolver2x2;
 		}
-		if (impChannels == 4)
+		else if (impChannels == 4)
 		{
-			jdsp->conv.conv1d2x4x2_T_S = (TwoStageFFTConvolver2x4x2*)malloc(sizeof(TwoStageFFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_T_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			TwoStageFFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_T_S);
-			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.process = Convolver1DProcessTwoStageFFTConvolver2x4x2;
+			newConv.conv1d2x4x2_T_S = (TwoStageFFTConvolver2x4x2 *)malloc(sizeof(TwoStageFFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_T_S) { ret = 0; goto finalize; }
+			TwoStageFFTConvolver2x4x2Init(newConv.conv1d2x4x2_T_S);
+			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_T_S, (unsigned int)snapBlockSize, seg2Len, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.process = Convolver1DProcessTwoStageFFTConvolver2x4x2;
 		}
-		if (impChannels == 8)
+		else if (impChannels == 8)
 		{
-			jdsp->conv.conv1d2x4x2_T_S = (TwoStageFFTConvolver2x4x2*)malloc(sizeof(TwoStageFFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_T_S)
-			{
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			TwoStageFFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_T_S);
-			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_T_S, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.conv1d2x4x2_T_S_amb = (TwoStageFFTConvolver2x4x2*)malloc(sizeof(TwoStageFFTConvolver2x4x2));
-			if (!jdsp->conv.conv1d2x4x2_T_S_amb)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			TwoStageFFTConvolver2x4x2Init(jdsp->conv.conv1d2x4x2_T_S_amb);
-			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(jdsp->conv.conv1d2x4x2_T_S_amb, (unsigned int)jdsp->blockSize, seg2Len, finalImpulse[4], finalImpulse[5], finalImpulse[6], finalImpulse[7], impulseLengthActual);
-			if (!ret)
-			{
-				Convolver1DDestructor(jdsp);
-				ret = 0;
-				goto bufDeleteAndUnlock;
-			}
-			jdsp->conv.isDual8ch = 1;
-			jdsp->conv.process = Convolver1DProcessDual8ch_T_S;
+			newConv.conv1d2x4x2_T_S = (TwoStageFFTConvolver2x4x2 *)malloc(sizeof(TwoStageFFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_T_S) { ret = 0; goto finalize; }
+			TwoStageFFTConvolver2x4x2Init(newConv.conv1d2x4x2_T_S);
+			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_T_S, (unsigned int)snapBlockSize, seg2Len, finalImpulse[0], finalImpulse[1], finalImpulse[2], finalImpulse[3], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.conv1d2x4x2_T_S_amb = (TwoStageFFTConvolver2x4x2 *)malloc(sizeof(TwoStageFFTConvolver2x4x2));
+			if (!newConv.conv1d2x4x2_T_S_amb) { ret = 0; goto finalize; }
+			TwoStageFFTConvolver2x4x2Init(newConv.conv1d2x4x2_T_S_amb);
+			ret = TwoStageFFTConvolver2x4x2LoadImpulseResponse(newConv.conv1d2x4x2_T_S_amb, (unsigned int)snapBlockSize, seg2Len, finalImpulse[4], finalImpulse[5], finalImpulse[6], finalImpulse[7], (unsigned int)impulseLengthActual);
+			if (!ret) goto finalize;
+			newConv.isDual8ch = 1;
+			newConv.process = Convolver1DProcessDual8ch_T_S;
 		}
 	}
-bufDeleteAndUnlock:
+
+finalize:
 	if (finalImpulse)
 	{
 		for (unsigned int i = 0; i < impChannels; i++)
-			if (finalImpulse[i])
-				free(finalImpulse[i]);
+			free(finalImpulse[i]);
 		free(finalImpulse);
 	}
-	jdsp_unlock(jdsp);
-	if (!ret)
-		return -2;
-	else
+
+	Convolver1D oldConv;
+	float *oldStorage = NULL;
+	if (ret)
+	{
+		/* Fast pointer swap under jdsp_lock so the audio thread never stalls during IR build. */
+		jdsp_lock(jdsp);
+		if (!updateOld && jdsp->convGeneration != snapGen)
+		{
+			jdsp_unlock(jdsp);
+			Convolver1DFreeStruct(&newConv);
+			return 1;
+		}
+		oldConv = jdsp->conv;
+		jdsp->conv = newConv;
+		if (updateOld)
+		{
+			oldStorage = jdsp->impulseResponseStorage.impulseResponse;
+			jdsp->impulseResponseStorage.impulseResponse = newStorage;
+			jdsp->impulseResponseStorage.impChannels = impChannels;
+			jdsp->impulseResponseStorage.impulseLengthActual = (unsigned int)impulseLengthActual;
+			jdsp->convGeneration++;
+		}
+		jdsp_unlock(jdsp);
+		Convolver1DFreeStruct(&oldConv);
+		free(oldStorage);
 		return 1;
+	}
+	else
+	{
+		Convolver1DFreeStruct(&newConv);
+		free(newStorage);
+		jdsp_lock(jdsp);
+		jdsp->convolverEnabled = 0;
+		oldConv = jdsp->conv;
+		memset(&jdsp->conv, 0, sizeof(jdsp->conv));
+		jdsp_unlock(jdsp);
+		Convolver1DFreeStruct(&oldConv);
+		return -2;
+	}
 }

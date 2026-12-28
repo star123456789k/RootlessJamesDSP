@@ -1,4 +1,7 @@
 #include "codelet.h"
+#include "FFTConvolverKernels.h"
+
+#if !JDSP_HAS_NEON
 void DFT1024(float *A, const float *sinTab)
 {
 	int i, j, theta;
@@ -4639,3 +4642,380 @@ void DFT8192(float *A, const float *sinTab)
 		A[-j + 8192] = beta - beta2;
 	}
 }
+
+void fht_fast_float(float * __restrict A, int nPoints, const float * __restrict sinTab)
+{
+	switch (nPoints)
+	{
+	case 2: DFT2(A, sinTab); return;
+	case 4: DFT4(A, sinTab); return;
+	case 8: DFT8(A, sinTab); return;
+	case 16: DFT16(A, sinTab); return;
+	case 32: DFT32(A, sinTab); return;
+	case 64: DFT64(A, sinTab); return;
+	case 128: DFT128(A, sinTab); return;
+	case 256: DFT256(A, sinTab); return;
+	case 512: DFT512(A, sinTab); return;
+	case 1024: DFT1024(A, sinTab); return;
+	case 2048: DFT2048(A, sinTab); return;
+	case 4096: DFT4096(A, sinTab); return;
+	case 8192: DFT8192(A, sinTab); return;
+	case 16384: DFT16384(A, sinTab); return;
+	case 32768: DFT32768(A, sinTab); return;
+	case 65536: DFT65536(A, sinTab); return;
+	case 131072: DFT131072(A, sinTab); return;
+	case 262144: DFT262144(A, sinTab); return;
+	case 524288: DFT524288(A, sinTab); return;
+	case 1048576: DFT1048576(A, sinTab); return;
+	default: break;
+	}
+	int i, j, n, n2, theta_inc, nptDiv2;
+	float alpha, beta;
+	for (i = 0; i < nPoints; i += 4)
+	{
+		const float x0 = A[i], x1 = A[i + 1], x2 = A[i + 2], x3 = A[i + 3];
+		const float y0 = x0 + x1, y1 = x0 - x1, y2 = x2 + x3, y3 = x2 - x3;
+		A[i] = y0 + y2; A[i + 2] = y0 - y2;
+		A[i + 1] = y1 + y3; A[i + 3] = y1 - y3;
+	}
+	for (i = 0; i < nPoints; i += 8)
+	{
+		alpha = A[i]; beta = A[i + 4]; A[i] = alpha + beta; A[i + 4] = alpha - beta;
+		alpha = A[i + 2]; beta = A[i + 6]; A[i + 2] = alpha + beta; A[i + 6] = alpha - beta;
+		alpha = A[i + 1];
+		const float b1 = 0.70710678118654752440084436210485f * (A[i + 5] + A[i + 7]);
+		const float b2 = 0.70710678118654752440084436210485f * (A[i + 5] - A[i + 7]);
+		A[i + 1] = alpha + b1; A[i + 5] = alpha - b1;
+		alpha = A[i + 3]; A[i + 3] = alpha + b2; A[i + 7] = alpha - b2;
+	}
+	n = 16; n2 = 8; theta_inc = nPoints >> 4; nptDiv2 = nPoints >> 2;
+	while (n <= nPoints)
+	{
+		for (i = 0; i < nPoints; i += n)
+		{
+			int theta = theta_inc;
+			const int n4 = n2 >> 1;
+			alpha = A[i]; beta = A[i + n2]; A[i] = alpha + beta; A[i + n2] = alpha - beta;
+			alpha = A[i + n4]; beta = A[i + n2 + n4]; A[i + n4] = alpha + beta; A[i + n2 + n4] = alpha - beta;
+			for (j = 1; j < n4; j++)
+			{
+				float sinval = sinTab[theta];
+				float cosval = sinTab[theta + nptDiv2];
+				float alpha1 = A[i + j];
+				float alpha2 = A[i - j + n2];
+				float beta1 = A[i + j + n2] * cosval + A[i - j + n] * sinval;
+				float beta2 = A[i + j + n2] * sinval - A[i - j + n] * cosval;
+				theta += theta_inc;
+				A[i + j] = alpha1 + beta1;
+				A[i + j + n2] = alpha1 - beta1;
+				A[i - j + n2] = alpha2 + beta2;
+				A[i - j + n] = alpha2 - beta2;
+			}
+		}
+		n <<= 1; n2 <<= 1; theta_inc >>= 1;
+	}
+}
+#else
+void DFT2(float *A, const float *sinTab)
+{
+	(void)sinTab;
+	float y0 = A[0] + A[1];
+	A[1] = A[0] - A[1];
+	A[0] = y0;
+}
+void DFT4(float *A, const float *sinTab)
+{
+	(void)sinTab;
+	float y0 = A[0] + A[1];
+	float y1 = A[0] - A[1];
+	float y2 = A[2] + A[3];
+	float y3 = A[2] - A[3];
+	A[0] = y0 + y2;
+	A[2] = y0 - y2;
+	A[1] = y1 + y3;
+	A[3] = y1 - y3;
+}
+void DFT8(float *A, const float *sinTab)
+{
+	(void)sinTab;
+	for (int i = 0; i < 8; i += 4)
+	{
+		float y0 = A[i] + A[i + 1];
+		float y1 = A[i] - A[i + 1];
+		float y2 = A[i + 2] + A[i + 3];
+		float y3 = A[i + 2] - A[i + 3];
+		A[i] = y0 + y2;
+		A[i + 2] = y0 - y2;
+		A[i + 1] = y1 + y3;
+		A[i + 3] = y1 - y3;
+	}
+	float alpha = A[0];
+	A[0] = alpha + A[4];
+	A[4] = alpha - A[4];
+	alpha = A[2];
+	A[2] = alpha + A[6];
+	A[6] = alpha - A[6];
+	float beta1 = 0.70710678118654752440084436210485f * (A[5] + A[7]);
+	float beta2 = 0.70710678118654752440084436210485f * (A[5] - A[7]);
+	A[5] = A[1] - beta1;
+	A[1] = A[1] + beta1;
+	A[7] = A[3] - beta2;
+	A[3] = A[3] + beta2;
+}
+void DFT16(float *A, const float *sinTab)
+{
+	for (int i = 0; i < 16; i += 4)
+	{
+		float y0 = A[i] + A[i + 1];
+		float y1 = A[i] - A[i + 1];
+		float y2 = A[i + 2] + A[i + 3];
+		float y3 = A[i + 2] - A[i + 3];
+		A[i] = y0 + y2;
+		A[i + 2] = y0 - y2;
+		A[i + 1] = y1 + y3;
+		A[i + 3] = y1 - y3;
+	}
+	for (int i = 0; i < 16; i += 8)
+	{
+		float alpha = A[i], beta = A[i + 4];
+		A[i] = alpha + beta; A[i + 4] = alpha - beta;
+		alpha = A[i + 2]; beta = A[i + 6];
+		A[i + 2] = alpha + beta; A[i + 6] = alpha - beta;
+		alpha = A[i + 1];
+		float beta1 = 0.70710678118654752440084436210485f * (A[i + 5] + A[i + 7]);
+		float beta2 = 0.70710678118654752440084436210485f * (A[i + 5] - A[i + 7]);
+		A[i + 1] = alpha + beta1; A[i + 5] = alpha - beta1;
+		alpha = A[i + 3];
+		A[i + 3] = alpha + beta2; A[i + 7] = alpha - beta2;
+	}
+	float alpha = A[0], beta = A[8];
+	A[0] = alpha + beta; A[8] = alpha - beta;
+	alpha = A[4]; beta = A[12];
+	A[4] = alpha + beta; A[12] = alpha - beta;
+	for (int j = 1; j < 4; j++)
+	{
+		float s = sinTab[j];
+		float c = sinTab[j + 4];
+		alpha = A[j];
+		beta = A[8 - j];
+		float beta1 = A[8 + j] * c + A[16 - j] * s;
+		float beta2 = A[8 + j] * s - A[16 - j] * c;
+		A[j] = alpha + beta1;
+		A[8 + j] = alpha - beta1;
+		A[8 - j] = beta + beta2;
+		A[16 - j] = beta - beta2;
+	}
+}
+
+void fht_fast_float(float * __restrict A, int nPoints, const float * __restrict sinTab)
+{
+	if (nPoints < 32)
+	{
+		if (nPoints == 16) DFT16(A, sinTab);
+		else if (nPoints == 8) DFT8(A, sinTab);
+		else if (nPoints == 4) DFT4(A, sinTab);
+		else if (nPoints == 2) DFT2(A, sinTab);
+		return;
+	}
+	/* Stage 4: 4 butterflies (16 floats) per iteration using NEON vld4q/vst4q */
+	int i = 0;
+	for (; i + 15 < nPoints; i += 16)
+	{
+		float32x4x4_t v = vld4q_f32(A + i);
+		float32x4_t y0 = vaddq_f32(v.val[0], v.val[1]);
+		float32x4_t y1 = vsubq_f32(v.val[0], v.val[1]);
+		float32x4_t y2 = vaddq_f32(v.val[2], v.val[3]);
+		float32x4_t y3 = vsubq_f32(v.val[2], v.val[3]);
+		v.val[0] = vaddq_f32(y0, y2);
+		v.val[2] = vsubq_f32(y0, y2);
+		v.val[1] = vaddq_f32(y1, y3);
+		v.val[3] = vsubq_f32(y1, y3);
+		vst4q_f32(A + i, v);
+	}
+	for (; i < nPoints; i += 4)
+	{
+		float y0 = A[i] + A[i + 1];
+		float y1 = A[i] - A[i + 1];
+		float y2 = A[i + 2] + A[i + 3];
+		float y3 = A[i + 2] - A[i + 3];
+		A[i] = y0 + y2; A[i + 2] = y0 - y2;
+		A[i + 1] = y1 + y3; A[i + 3] = y1 - y3;
+	}
+	/* Stage 8 */
+	const float invSqrt2 = 0.70710678118654752440084436210485f;
+	for (i = 0; i < nPoints; i += 8)
+	{
+		float alpha = A[i], beta = A[i + 4];
+		A[i] = alpha + beta; A[i + 4] = alpha - beta;
+		alpha = A[i + 2]; beta = A[i + 6];
+		A[i + 2] = alpha + beta; A[i + 6] = alpha - beta;
+		alpha = A[i + 1];
+		float beta1 = invSqrt2 * (A[i + 5] + A[i + 7]);
+		float beta2 = invSqrt2 * (A[i + 5] - A[i + 7]);
+		A[i + 1] = alpha + beta1; A[i + 5] = alpha - beta1;
+		alpha = A[i + 3];
+		A[i + 3] = alpha + beta2; A[i + 7] = alpha - beta2;
+	}
+	/* Stage 16 */
+	const int nptDiv2 = nPoints >> 2;
+	const int st16Inc = nPoints >> 4;
+	for (i = 0; i < nPoints; i += 16)
+	{
+		float alpha = A[i], beta = A[i + 8];
+		A[i] = alpha + beta; A[i + 8] = alpha - beta;
+		alpha = A[i + 4]; beta = A[i + 12];
+		A[i + 4] = alpha + beta; A[i + 12] = alpha - beta;
+		int theta = st16Inc;
+		for (int j = 1; j < 4; j++)
+		{
+			float s = sinTab[theta];
+			float c = sinTab[theta + nptDiv2];
+			alpha = A[i + j];
+			beta = A[i - j + 8];
+			float beta1 = A[i + j + 8] * c + A[i - j + 16] * s;
+			float beta2 = A[i + j + 8] * s - A[i - j + 16] * c;
+			theta += st16Inc;
+			A[i + j] = alpha + beta1;
+			A[i + j + 8] = alpha - beta1;
+			A[i - j + 8] = beta + beta2;
+			A[i - j + 16] = beta - beta2;
+		}
+	}
+	/* Stages 32 .. nPoints (NEON vectorized) */
+	int n = 32;
+	int n2 = 16;
+	int theta_inc = nPoints >> 5;
+	while (n <= nPoints)
+	{
+		const int n4 = n2 >> 1;
+		for (i = 0; i < nPoints; i += n)
+		{
+			float alpha = A[i], beta = A[i + n2];
+			A[i] = alpha + beta; A[i + n2] = alpha - beta;
+			alpha = A[i + n4]; beta = A[i + n2 + n4];
+			A[i + n4] = alpha + beta; A[i + n2 + n4] = alpha - beta;
+			int theta = theta_inc;
+			int j = 1;
+			if (theta_inc == 1)
+			{
+				for (; j + 3 < n4; j += 4, theta += 4)
+				{
+					float32x4_t s = vld1q_f32(sinTab + theta);
+					float32x4_t c = vld1q_f32(sinTab + theta + nptDiv2);
+					float32x4_t a1 = vld1q_f32(A + i + j);
+					float32x4_t x1 = vld1q_f32(A + i + n2 + j);
+					float32x4_t a2 = jdsp_rev4q_f32(vld1q_f32(A + i + n2 - j - 3));
+					float32x4_t x2 = jdsp_rev4q_f32(vld1q_f32(A + i + n - j - 3));
+					float32x4_t b1 = jdsp_fmaq_f32(vmulq_f32(x1, c), x2, s);
+					float32x4_t b2 = jdsp_fmsq_f32(vmulq_f32(x1, s), x2, c);
+					vst1q_f32(A + i + j, vaddq_f32(a1, b1));
+					vst1q_f32(A + i + n2 + j, vsubq_f32(a1, b1));
+					vst1q_f32(A + i + n2 - j - 3, jdsp_rev4q_f32(vaddq_f32(a2, b2)));
+					vst1q_f32(A + i + n - j - 3, jdsp_rev4q_f32(vsubq_f32(a2, b2)));
+				}
+			}
+			else if (theta_inc == 2)
+			{
+				for (; j + 3 < n4; j += 4, theta += 8)
+				{
+					float32x4_t s = vld2q_f32(sinTab + theta).val[0];
+					float32x4_t c = vld2q_f32(sinTab + theta + nptDiv2).val[0];
+					float32x4_t a1 = vld1q_f32(A + i + j);
+					float32x4_t x1 = vld1q_f32(A + i + n2 + j);
+					float32x4_t a2 = jdsp_rev4q_f32(vld1q_f32(A + i + n2 - j - 3));
+					float32x4_t x2 = jdsp_rev4q_f32(vld1q_f32(A + i + n - j - 3));
+					float32x4_t b1 = jdsp_fmaq_f32(vmulq_f32(x1, c), x2, s);
+					float32x4_t b2 = jdsp_fmsq_f32(vmulq_f32(x1, s), x2, c);
+					vst1q_f32(A + i + j, vaddq_f32(a1, b1));
+					vst1q_f32(A + i + n2 + j, vsubq_f32(a1, b1));
+					vst1q_f32(A + i + n2 - j - 3, jdsp_rev4q_f32(vaddq_f32(a2, b2)));
+					vst1q_f32(A + i + n - j - 3, jdsp_rev4q_f32(vsubq_f32(a2, b2)));
+				}
+			}
+			else if (theta_inc == 4)
+			{
+				for (; j + 3 < n4; j += 4, theta += 16)
+				{
+					float32x4_t s = vld4q_f32(sinTab + theta).val[0];
+					float32x4_t c = vld4q_f32(sinTab + theta + nptDiv2).val[0];
+					float32x4_t a1 = vld1q_f32(A + i + j);
+					float32x4_t x1 = vld1q_f32(A + i + n2 + j);
+					float32x4_t a2 = jdsp_rev4q_f32(vld1q_f32(A + i + n2 - j - 3));
+					float32x4_t x2 = jdsp_rev4q_f32(vld1q_f32(A + i + n - j - 3));
+					float32x4_t b1 = jdsp_fmaq_f32(vmulq_f32(x1, c), x2, s);
+					float32x4_t b2 = jdsp_fmsq_f32(vmulq_f32(x1, s), x2, c);
+					vst1q_f32(A + i + j, vaddq_f32(a1, b1));
+					vst1q_f32(A + i + n2 + j, vsubq_f32(a1, b1));
+					vst1q_f32(A + i + n2 - j - 3, jdsp_rev4q_f32(vaddq_f32(a2, b2)));
+					vst1q_f32(A + i + n - j - 3, jdsp_rev4q_f32(vsubq_f32(a2, b2)));
+				}
+			}
+			else
+			{
+				for (; j + 3 < n4; j += 4)
+				{
+					float sArr[4] = {
+						sinTab[theta],
+						sinTab[theta + theta_inc],
+						sinTab[theta + theta_inc * 2],
+						sinTab[theta + theta_inc * 3]
+					};
+					float cArr[4] = {
+						sinTab[theta + nptDiv2],
+						sinTab[theta + theta_inc + nptDiv2],
+						sinTab[theta + theta_inc * 2 + nptDiv2],
+						sinTab[theta + theta_inc * 3 + nptDiv2]
+					};
+					theta += theta_inc * 4;
+					float32x4_t s = vld1q_f32(sArr);
+					float32x4_t c = vld1q_f32(cArr);
+					float32x4_t a1 = vld1q_f32(A + i + j);
+					float32x4_t x1 = vld1q_f32(A + i + n2 + j);
+					float32x4_t a2 = jdsp_rev4q_f32(vld1q_f32(A + i + n2 - j - 3));
+					float32x4_t x2 = jdsp_rev4q_f32(vld1q_f32(A + i + n - j - 3));
+					float32x4_t b1 = jdsp_fmaq_f32(vmulq_f32(x1, c), x2, s);
+					float32x4_t b2 = jdsp_fmsq_f32(vmulq_f32(x1, s), x2, c);
+					vst1q_f32(A + i + j, vaddq_f32(a1, b1));
+					vst1q_f32(A + i + n2 + j, vsubq_f32(a1, b1));
+					vst1q_f32(A + i + n2 - j - 3, jdsp_rev4q_f32(vaddq_f32(a2, b2)));
+					vst1q_f32(A + i + n - j - 3, jdsp_rev4q_f32(vsubq_f32(a2, b2)));
+				}
+			}
+			for (; j < n4; j++)
+			{
+				float s = sinTab[theta];
+				float c = sinTab[theta + nptDiv2];
+				float a1 = A[i + j];
+				float a2 = A[i - j + n2];
+				float b1 = A[i + j + n2] * c + A[i - j + n] * s;
+				float b2 = A[i + j + n2] * s - A[i - j + n] * c;
+				theta += theta_inc;
+				A[i + j] = a1 + b1;
+				A[i + j + n2] = a1 - b1;
+				A[i - j + n2] = a2 + b2;
+				A[i - j + n] = a2 - b2;
+			}
+		}
+		n <<= 1;
+		n2 <<= 1;
+		theta_inc >>= 1;
+	}
+}
+
+void DFT32(float *A, const float *sinTab) { fht_fast_float(A, 32, sinTab); }
+void DFT64(float *A, const float *sinTab) { fht_fast_float(A, 64, sinTab); }
+void DFT128(float *A, const float *sinTab) { fht_fast_float(A, 128, sinTab); }
+void DFT256(float *A, const float *sinTab) { fht_fast_float(A, 256, sinTab); }
+void DFT512(float *A, const float *sinTab) { fht_fast_float(A, 512, sinTab); }
+void DFT1024(float *A, const float *sinTab) { fht_fast_float(A, 1024, sinTab); }
+void DFT2048(float *A, const float *sinTab) { fht_fast_float(A, 2048, sinTab); }
+void DFT4096(float *A, const float *sinTab) { fht_fast_float(A, 4096, sinTab); }
+void DFT8192(float *A, const float *sinTab) { fht_fast_float(A, 8192, sinTab); }
+void DFT16384(float *A, const float *sinTab) { fht_fast_float(A, 16384, sinTab); }
+void DFT32768(float *A, const float *sinTab) { fht_fast_float(A, 32768, sinTab); }
+void DFT65536(float *A, const float *sinTab) { fht_fast_float(A, 65536, sinTab); }
+void DFT131072(float *A, const float *sinTab) { fht_fast_float(A, 131072, sinTab); }
+void DFT262144(float *A, const float *sinTab) { fht_fast_float(A, 262144, sinTab); }
+void DFT524288(float *A, const float *sinTab) { fht_fast_float(A, 524288, sinTab); }
+void DFT1048576(float *A, const float *sinTab) { fht_fast_float(A, 1048576, sinTab); }
+#endif
