@@ -4,6 +4,10 @@
         <item quantity="one">%d Knoten</item>
         <item quantity="other">%d Knoten</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d Band</item>
+        <item quantity="other">%d Bänder</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d anpassbarer Parameter</item>
         <item quantity="other">%d anpassbare Parameter</item>

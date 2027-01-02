@@ -4,6 +4,10 @@
         <item quantity="one">%d düğüm</item>
         <item quantity="other">%d düğümler</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d bant</item>
+        <item quantity="other">%d bant</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d özelleştirilebilir parametre</item>
         <item quantity="other">%d özelleştirilebilir parametre</item>

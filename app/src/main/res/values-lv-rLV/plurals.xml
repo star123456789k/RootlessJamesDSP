@@ -1,2 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="zero">%d mezglu</item>
+        <item quantity="one">%d mezgls</item>
+        <item quantity="other">%d mezgli</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="zero">%d joslu</item>
+        <item quantity="one">%d josla</item>
+        <item quantity="other">%d joslas</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="zero">%d pielāgojamu parametru</item>
+        <item quantity="one">%d pielāgojams parametrs</item>
+        <item quantity="other">%d pielāgojami parametri</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="zero">%d neatbalstītu lietotņu tika automātiski izslēgtas. Pieskarieties, lai uzzinātu vairāk.</item>
+        <item quantity="one">%d neatbalstīta lietotne tika automātiski izslēgta. Pieskarieties, lai uzzinātu vairāk.</item>
+        <item quantity="other">%d neatbalstītas lietotnes tika automātiski izslēgtas. Pieskarieties, lai uzzinātu vairāk.</item>
+    </plurals>
+</resources>

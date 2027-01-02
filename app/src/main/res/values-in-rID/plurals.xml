@@ -3,6 +3,9 @@
     <plurals name="nodes">
         <item quantity="other">%d simpul</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d pita</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d parameter dapat diubah</item>
     </plurals>

@@ -8,6 +8,14 @@
         <item quantity="many">%d عقُد</item>
         <item quantity="other">%d العقد</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="zero">%d نطاق</item>
+        <item quantity="one">%d نطاق</item>
+        <item quantity="two">%d نطاقان</item>
+        <item quantity="few">%d نطاقات</item>
+        <item quantity="many">%d نطاقًا</item>
+        <item quantity="other">%d نطاق</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="zero">%d معامل قابل للتخصيص</item>
         <item quantity="one">%d معامل قابل للتخصيص</item>

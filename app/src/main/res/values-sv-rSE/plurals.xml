@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d nod</item>
+        <item quantity="other">%d noder</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d band</item>
+        <item quantity="other">%d band</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d anpassningsbar parameter</item>
+        <item quantity="other">%d anpassningsbara parametrar</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d app som inte stöds har exkluderats automatiskt. Tryck för mer information.</item>
+        <item quantity="other">%d appar som inte stöds har exkluderats automatiskt. Tryck för mer information.</item>
+    </plurals>
+</resources>

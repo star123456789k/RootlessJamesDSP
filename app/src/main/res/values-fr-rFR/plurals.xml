@@ -4,6 +4,10 @@
         <item quantity="one">%d Nœud</item>
         <item quantity="other">%d Nœuds</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d bande</item>
+        <item quantity="other">%d bandes</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d Paramètre personnalisable</item>
         <item quantity="other">%d Paramètres personnalisables</item>

@@ -3,6 +3,9 @@
     <plurals name="nodes">
         <item quantity="other">%d โหนด</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d แบนด์</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d พารามิเตอร์ที่ปรับแต่งได้</item>
     </plurals>

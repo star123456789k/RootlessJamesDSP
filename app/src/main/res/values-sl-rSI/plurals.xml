@@ -1,2 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d vozlišče</item>
+        <item quantity="two">%d vozlišči</item>
+        <item quantity="few">%d vozlišča</item>
+        <item quantity="other">%d vozlišč</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d pas</item>
+        <item quantity="two">%d pasova</item>
+        <item quantity="few">%d pasovi</item>
+        <item quantity="other">%d pasov</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d prilagodljiv parameter</item>
+        <item quantity="two">%d prilagodljiva parametra</item>
+        <item quantity="few">%d prilagodljivi parametri</item>
+        <item quantity="other">%d prilagodljivih parametrov</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d nepodprta aplikacija je bila samodejno izključena. Tapnite za podrobnosti.</item>
+        <item quantity="two">%d nepodprti aplikaciji sta bili samodejno izključeni. Tapnite za podrobnosti.</item>
+        <item quantity="few">%d nepodprte aplikacije so bile samodejno izključene. Tapnite za podrobnosti.</item>
+        <item quantity="other">%d nepodprtih aplikacij je bilo samodejno izključenih. Tapnite za podrobnosti.</item>
+    </plurals>
+</resources>

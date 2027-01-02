@@ -1,2 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d צומת</item>
+        <item quantity="two">%d צמתים</item>
+        <item quantity="other">%d צמתים</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d פס</item>
+        <item quantity="two">%d פסים</item>
+        <item quantity="other">%d פסים</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d פרמטר הניתן להתאמה אישית</item>
+        <item quantity="two">%d פרמטרים הניתנים להתאמה אישית</item>
+        <item quantity="other">%d פרמטרים הניתנים להתאמה אישית</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">אפליקציה %d לא נתמכת הוחרגה אוטומטית. הקש לפרטים.</item>
+        <item quantity="two">%d אפליקציות לא נתמכות הוחרגו אוטומטית. הקש לפרטים.</item>
+        <item quantity="other">%d אפליקציות לא נתמכות הוחרגו אוטומטית. הקש לפרטים.</item>
+    </plurals>
+</resources>

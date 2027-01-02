@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d възел</item>
+        <item quantity="other">%d възела</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d лента</item>
+        <item quantity="other">%d ленти</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d персонализируем параметър</item>
+        <item quantity="other">%d персонализируеми параметъра</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d неподдържано приложение беше автоматично изключено. Докоснете за подробности.</item>
+        <item quantity="other">%d неподдържани приложения бяха автоматично изключени. Докоснете за подробности.</item>
+    </plurals>
+</resources>

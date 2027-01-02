@@ -4,6 +4,10 @@
         <item quantity="one">Nó %d</item>
         <item quantity="other">%d Nós</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d banda</item>
+        <item quantity="other">%d bandas</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">Parâmetro personalizável %d</item>
         <item quantity="other">Parâmetros personalizáveis %d</item>

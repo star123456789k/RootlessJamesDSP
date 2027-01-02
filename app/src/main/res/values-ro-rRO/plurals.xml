@@ -5,6 +5,11 @@
         <item quantity="few">%d noduri</item>
         <item quantity="other">%d noduri</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d bandă</item>
+        <item quantity="few">%d benzi</item>
+        <item quantity="other">%d de benzi</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d parametru personalizabil</item>
         <item quantity="few">%d parametre personalizabile</item>

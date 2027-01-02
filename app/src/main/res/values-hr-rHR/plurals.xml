@@ -1,2 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d čvor</item>
+        <item quantity="few">%d čvora</item>
+        <item quantity="other">%d čvorova</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d pojas</item>
+        <item quantity="few">%d pojasa</item>
+        <item quantity="other">%d pojaseva</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d prilagodljiv parametar</item>
+        <item quantity="few">%d prilagodljiva parametra</item>
+        <item quantity="other">%d prilagodljivih parametara</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d nepodržana aplikacija automatski je isključena. Dodirnite za pojedinosti.</item>
+        <item quantity="few">%d nepodržane aplikacije automatski su isključene. Dodirnite za pojedinosti.</item>
+        <item quantity="other">%d nepodržanih aplikacija automatski je isključeno. Dodirnite za pojedinosti.</item>
+    </plurals>
+</resources>

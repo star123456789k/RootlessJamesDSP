@@ -3,6 +3,9 @@
     <plurals name="nodes">
         <item quantity="other">%d Các nút</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d băng tần</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d thông số có thể tùy chỉnh</item>
     </plurals>

@@ -4,6 +4,10 @@
         <item quantity="one">%d nodo</item>
         <item quantity="other">%d nodi</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d banda</item>
+        <item quantity="other">%d bande</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d parametro personalizzabile</item>
         <item quantity="other">%d parametri personalizzabili</item>

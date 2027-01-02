@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d नोड</item>
+        <item quantity="other">%d नोड</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d बैंड</item>
+        <item quantity="other">%d बैंड</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d कस्टमाइज़ करने योग्य पैरामीटर</item>
+        <item quantity="other">%d कस्टमाइज़ करने योग्य पैरामीटर</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d असमर्थित ऐप को अपने आप बाहर कर दिया गया है। विवरण के लिए टैप करें।</item>
+        <item quantity="other">%d असमर्थित ऐप्स को अपने आप बाहर कर दिया गया है। विवरण के लिए टैप करें।</item>
+    </plurals>
+</resources>

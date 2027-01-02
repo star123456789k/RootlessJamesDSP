@@ -3,6 +3,9 @@
     <plurals name="nodes">
         <item quantity="other">%d 個截點</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d 個頻段</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d 個可自訂的參數</item>
     </plurals>

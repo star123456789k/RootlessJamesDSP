@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d nodus</item>
+        <item quantity="other">%d nodusse</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d band</item>
+        <item quantity="other">%d bande</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d aanpasbare parameter</item>
+        <item quantity="other">%d aanpasbare parameters</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d nie-ondersteunde toepassing is outomaties uitgesluit. Tik vir besonderhede.</item>
+        <item quantity="other">%d nie-ondersteunde toepassings is outomaties uitgesluit. Tik vir besonderhede.</item>
+    </plurals>
+</resources>

@@ -3,6 +3,9 @@
     <plurals name="nodes">
         <item quantity="other">%d 노드</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="other">%d개 밴드</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="other">%d 사용자 정의 가능한 매개변수</item>
     </plurals>

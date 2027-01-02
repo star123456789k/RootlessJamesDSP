@@ -1,5 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <plurals name="nodes">
+        <item quantity="one">%d csomópont</item>
+        <item quantity="other">%d csomópont</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d sáv</item>
+        <item quantity="other">%d sáv</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d testreszabható paraméter</item>
         <item quantity="other">%d testreszabható paraméterek</item>

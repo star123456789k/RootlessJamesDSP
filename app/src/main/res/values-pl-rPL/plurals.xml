@@ -6,6 +6,12 @@
         <item quantity="many">%d Węzły</item>
         <item quantity="other">%d Węzły</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d pasmo</item>
+        <item quantity="few">%d pasma</item>
+        <item quantity="many">%d pasm</item>
+        <item quantity="other">%d pasma</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d konfigurowalny parametr</item>
         <item quantity="few">%d Parametry Konfigurowalne</item>

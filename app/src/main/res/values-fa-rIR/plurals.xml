@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d گره</item>
+        <item quantity="other">%d گره</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d باند</item>
+        <item quantity="other">%d باند</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d پارامتر قابل سفارشی‌سازی</item>
+        <item quantity="other">%d پارامتر قابل سفارشی‌سازی</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d برنامه پشتیبانی‌نشده به‌طور خودکار مستثنی شد. برای جزئیات ضربه بزنید.</item>
+        <item quantity="other">%d برنامه پشتیبانی‌نشده به‌طور خودکار مستثنی شدند. برای جزئیات ضربه بزنید.</item>
+    </plurals>
+</resources>

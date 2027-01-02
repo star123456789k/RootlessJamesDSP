@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d solmu</item>
+        <item quantity="other">%d solmua</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d kaista</item>
+        <item quantity="other">%d kaistaa</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d mukautettava parametri</item>
+        <item quantity="other">%d mukautettavaa parametria</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d ei-tuettu sovellus on jätetty pois automaattisesti. Katso lisätiedot napauttamalla.</item>
+        <item quantity="other">%d ei-tuettua sovellusta on jätetty pois automaattisesti. Katso lisätiedot napauttamalla.</item>
+    </plurals>
+</resources>

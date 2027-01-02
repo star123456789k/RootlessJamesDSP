@@ -6,6 +6,12 @@
         <item quantity="many">%d vláken</item>
         <item quantity="other">%d vláken</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d pásmo</item>
+        <item quantity="few">%d pásma</item>
+        <item quantity="many">%d pásma</item>
+        <item quantity="other">%d pásem</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d přizpůsobitelný parametr</item>
         <item quantity="few">%d přizpůsobitelné parametry</item>

@@ -1,7 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <plurals name="nodes">
+        <item quantity="one">%d κόμβος</item>
+        <item quantity="other">%d κόμβοι</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d ζώνη</item>
+        <item quantity="other">%d ζώνες</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d Προσαρμόσιμη παράμετρος</item>
         <item quantity="other">%d Προσαρμόσιμες παράμετροι</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d μη υποστηριζόμενη εφαρμογή εξαιρέθηκε αυτόματα. Πατήστε για λεπτομέρειες.</item>
+        <item quantity="other">%d μη υποστηριζόμενες εφαρμογές εξαιρέθηκαν αυτόματα. Πατήστε για λεπτομέρειες.</item>
     </plurals>
 </resources>

@@ -6,6 +6,12 @@
         <item quantity="many">%d узлов</item>
         <item quantity="other">%d узлов</item>
     </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d полоса</item>
+        <item quantity="few">%d полосы</item>
+        <item quantity="many">%d полос</item>
+        <item quantity="other">%d полосы</item>
+    </plurals>
     <plurals name="custom_parameters">
         <item quantity="one">%d настраиваемый параметр</item>
         <item quantity="few">%d настраиваемых параметра</item>

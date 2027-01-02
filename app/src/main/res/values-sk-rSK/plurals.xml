@@ -1,2 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d uzol</item>
+        <item quantity="few">%d uzly</item>
+        <item quantity="many">%d uzlov</item>
+        <item quantity="other">%d uzlov</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d pásmo</item>
+        <item quantity="few">%d pásma</item>
+        <item quantity="many">%d pásem</item>
+        <item quantity="other">%d pásem</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d prispôsobiteľný parameter</item>
+        <item quantity="few">%d prispôsobiteľné parametre</item>
+        <item quantity="many">%d prispôsobiteľných parametrov</item>
+        <item quantity="other">%d prispôsobiteľných parametrov</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d nepodporovaná aplikácia bola automaticky vylúčená. Klepnutím zobrazíte podrobnosti.</item>
+        <item quantity="few">%d nepodporované aplikácie boli automaticky vylúčené. Klepnutím zobrazíte podrobnosti.</item>
+        <item quantity="many">%d nepodporovaných aplikácií bolo automaticky vylúčených. Klepnutím zobrazíte podrobnosti.</item>
+        <item quantity="other">%d nepodporovaných aplikácií bolo automaticky vylúčených. Klepnutím zobrazíte podrobnosti.</item>
+    </plurals>
+</resources>

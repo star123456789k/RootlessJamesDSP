@@ -1,2 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d mazgas</item>
+        <item quantity="few">%d mazgai</item>
+        <item quantity="many">%d mazgų</item>
+        <item quantity="other">%d mazgų</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d juosta</item>
+        <item quantity="few">%d juostos</item>
+        <item quantity="many">%d juostų</item>
+        <item quantity="other">%d juostų</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d tinkinamas parametras</item>
+        <item quantity="few">%d tinkinami parametrai</item>
+        <item quantity="many">%d tinkinamų parametrų</item>
+        <item quantity="other">%d tinkinamų parametrų</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d nepalaikoma programa buvo automatiškai neįtraukta. Palieskite dėl išsamesnės informacijos.</item>
+        <item quantity="few">%d nepalaikomos programos buvo automatiškai neįtrauktos. Palieskite dėl išsamesnės informacijos.</item>
+        <item quantity="many">%d nepalaikomų programų buvo automatiškai neįtraukta. Palieskite dėl išsamesnės informacijos.</item>
+        <item quantity="other">%d nepalaikomų programų buvo automatiškai neįtraukta. Palieskite dėl išsamesnės informacijos.</item>
+    </plurals>
+</resources>

@@ -1,2 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources></resources>
+<resources>
+    <plurals name="nodes">
+        <item quantity="one">%d qovşaq</item>
+        <item quantity="other">%d qovşaq</item>
+    </plurals>
+    <plurals name="peq_bands_count">
+        <item quantity="one">%d zolaq</item>
+        <item quantity="other">%d zolaq</item>
+    </plurals>
+    <plurals name="custom_parameters">
+        <item quantity="one">%d fərdiləşdirilə bilən parametr</item>
+        <item quantity="other">%d fərdiləşdirilə bilən parametr</item>
+    </plurals>
+    <plurals name="unsupported_apps">
+        <item quantity="one">%d dəstəklənməyən tətbiq avtomatik olaraq istisna edildi. Təfərrüatlar üçün toxunun.</item>
+        <item quantity="other">%d dəstəklənməyən tətbiq avtomatik olaraq istisna edildi. Təfərrüatlar üçün toxunun.</item>
+    </plurals>
+</resources>
