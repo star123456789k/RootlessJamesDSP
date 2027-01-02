@@ -553,4 +553,29 @@ class PreampHeadroomCalculatorTest {
         val l8 = PreampHeadroomCalculator.computeIrLoudnessDb(ir8, 8, frames, 48000)
         assertEquals(l4, l8, 0.01)
     }
+
+    @Test
+    fun `dual-bus 8ch ambientGainLinear accounts for positive slider2 boost without changing IR loudness`() {
+        val frames = 128
+        val ir8 = FloatArray(frames * 8)
+        // Primary = 0.5, Ambient = 0.5 -> unity sum (0 dB), with +6 dB ambient boost (2.0x) sum = 1.5 (+3.52 dB)
+        ir8[0] = 0.5f // P_LL
+        ir8[3] = 0.5f // P_RR
+        ir8[4] = 0.5f // A_LL
+        ir8[7] = 0.5f // A_RR
+        val grid = PreampHeadroomCalculator.buildFrequencyGrid(48000.0)
+        val unity = PreampHeadroomCalculator.computeIrAnalysis(ir8, 8, frames, 48000, grid, ambientGainLinear = 1.0)
+        val boosted = PreampHeadroomCalculator.computeIrAnalysis(ir8, 8, frames, 48000, grid, ambientGainLinear = 2.0)
+
+        // Intrinsic IR loudness stays unchanged (0 dB), while headroom reflects P + 2*A = 1.5 (+3.52 dB)
+        assertEquals(0.0, unity.loudnessDb, 0.05)
+        assertEquals(0.0, boosted.loudnessDb, 0.05)
+        val resBoosted = PreampHeadroomCalculator.computeCombinedHeadroom(
+            emptyList(),
+            boosted.spectrumLeftDb to boosted.spectrumRightDb,
+            48000.0,
+        )
+        assertEquals(3.5218, resBoosted.peakDb, 0.05)
+        assertEquals(-3.6, resBoosted.safePreampDb, 1e-6)
+    }
 }

@@ -112,6 +112,7 @@ object PreampHeadroomCalculator {
         irFrames: Int,
         sampleRate: Int,
         gridFreqs: DoubleArray,
+        ambientGainLinear: Double = 1.0,
     ): IrAnalysis {
         val zeroL = DoubleArray(gridFreqs.size)
         val zeroR = DoubleArray(gridFreqs.size)
@@ -229,7 +230,10 @@ object PreampHeadroomCalculator {
             }
             else -> {
                 // Dual-Bus 8ch PAE [P_LL=0, P_LR=1, P_RL=2, P_RR=3, A_LL=4, A_LR=5, A_RL=6, A_RR=7]:
-                // Since mPri + mAmb = 1, bound per-bin response by max(env(P+A), env(P), env(A)).
+                // Since mPri + mAmb = 1, bound per-bin headroom by max(env(P + gA), env(P), env(gA))
+                // where g = ambientGainLinear (>= 1.0 when LiveProg slider2 boosts Ambient), while
+                // intrinsic IR loudness stays measured at unity (g = 1.0).
+                val aGain = if (ambientGainLinear.isFinite() && ambientGainLinear > 0.0) ambientGainLinear else 1.0
                 val pRe0 = chRe[0]; val pIm0 = chIm[0]
                 val pRe1 = chRe[1]; val pIm1 = chIm[1]
                 val pRe2 = chRe[2]; val pIm2 = chIm[2]
@@ -239,30 +243,35 @@ object PreampHeadroomCalculator {
                 val aRe2 = chRe[6]; val aIm2 = chIm[6]
                 val aRe3 = chRe[7]; val aIm3 = chIm[7]
                 for (k in 0 until bins) {
-                    val r0 = pRe0[k] + aRe0[k]; val i0 = pIm0[k] + aIm0[k]
-                    val r1 = pRe1[k] + aRe1[k]; val i1 = pIm1[k] + aIm1[k]
-                    val r2 = pRe2[k] + aRe2[k]; val i2 = pIm2[k] + aIm2[k]
-                    val r3 = pRe3[k] + aRe3[k]; val i3 = pIm3[k] + aIm3[k]
+                    val r0Raw = pRe0[k] + aRe0[k]; val i0Raw = pIm0[k] + aIm0[k]
+                    val r1Raw = pRe1[k] + aRe1[k]; val i1Raw = pIm1[k] + aIm1[k]
+                    val r2Raw = pRe2[k] + aRe2[k]; val i2Raw = pIm2[k] + aIm2[k]
+                    val r3Raw = pRe3[k] + aRe3[k]; val i3Raw = pIm3[k] + aIm3[k]
+
+                    val gaRe0 = aRe0[k] * aGain; val gaIm0 = aIm0[k] * aGain
+                    val gaRe1 = aRe1[k] * aGain; val gaIm1 = aIm1[k] * aGain
+                    val gaRe2 = aRe2[k] * aGain; val gaIm2 = aIm2[k] * aGain
+                    val gaRe3 = aRe3[k] * aGain; val gaIm3 = aIm3[k] * aGain
 
                     val envPL = practicalStereoEnvelope(pRe0[k], pIm0[k], pRe2[k], pIm2[k])
-                    val envAL = practicalStereoEnvelope(aRe0[k], aIm0[k], aRe2[k], aIm2[k])
-                    val envSumL = practicalStereoEnvelope(r0, i0, r2, i2)
+                    val envAL = practicalStereoEnvelope(gaRe0, gaIm0, gaRe2, gaIm2)
+                    val envSumL = practicalStereoEnvelope(pRe0[k] + gaRe0, pIm0[k] + gaIm0, pRe2[k] + gaRe2, pIm2[k] + gaIm2)
                     binMagL[k] = maxOf(envSumL, maxOf(envPL, envAL))
 
                     val envPR = practicalStereoEnvelope(pRe1[k], pIm1[k], pRe3[k], pIm3[k])
-                    val envAR = practicalStereoEnvelope(aRe1[k], aIm1[k], aRe3[k], aIm3[k])
-                    val envSumR = practicalStereoEnvelope(r1, i1, r3, i3)
+                    val envAR = practicalStereoEnvelope(gaRe1, gaIm1, gaRe3, gaIm3)
+                    val envSumR = practicalStereoEnvelope(pRe1[k] + gaRe1, pIm1[k] + gaIm1, pRe3[k] + gaRe3, pIm3[k] + gaIm3)
                     binMagR[k] = maxOf(envSumR, maxOf(envPR, envAR))
 
                     if (k > 0) {
                         val f = k * sampleRate / fftSize.toDouble()
                         if (f in DEFAULT_MIN_FREQ..loudnessMaxFreq) {
                             val w = aWeightingPower(f) / f
-                            val pUncorrL = (r0 * r0 + i0 * i0) + (r2 * r2 + i2 * i2)
-                            val sumRL = r0 + r2; val sumIL = i0 + i2
+                            val pUncorrL = (r0Raw * r0Raw + i0Raw * i0Raw) + (r2Raw * r2Raw + i2Raw * i2Raw)
+                            val sumRL = r0Raw + r2Raw; val sumIL = i0Raw + i2Raw
                             val pMonoL = sumRL * sumRL + sumIL * sumIL
-                            val pUncorrR = (r1 * r1 + i1 * i1) + (r3 * r3 + i3 * i3)
-                            val sumRR = r1 + r3; val sumIR = i1 + i3
+                            val pUncorrR = (r1Raw * r1Raw + i1Raw * i1Raw) + (r3Raw * r3Raw + i3Raw * i3Raw)
+                            val sumRR = r1Raw + r3Raw; val sumIR = i1Raw + i3Raw
                             val pMonoR = sumRR * sumRR + sumIR * sumIR
                             val pAvg = 0.25 * (pMonoL + pUncorrL + pMonoR + pUncorrR)
                             weightedPower += w * pAvg
@@ -315,8 +324,9 @@ object PreampHeadroomCalculator {
         irFrames: Int,
         sampleRate: Int,
         gridFreqs: DoubleArray,
+        ambientGainLinear: Double = 1.0,
     ): Pair<DoubleArray, DoubleArray> {
-        val analysis = computeIrAnalysis(ir, irChannels, irFrames, sampleRate, gridFreqs)
+        val analysis = computeIrAnalysis(ir, irChannels, irFrames, sampleRate, gridFreqs, ambientGainLinear)
         return analysis.spectrumLeftDb to analysis.spectrumRightDb
     }
 

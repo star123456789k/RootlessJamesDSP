@@ -10,6 +10,7 @@ import me.timschneeberger.rootlessjamesdsp.MainApplication
 import me.timschneeberger.rootlessjamesdsp.R
 import me.timschneeberger.rootlessjamesdsp.interop.JdspImpResToolbox
 import me.timschneeberger.rootlessjamesdsp.interop.PreferenceCache
+import me.timschneeberger.rootlessjamesdsp.liveprog.EelParser
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBand
 import me.timschneeberger.rootlessjamesdsp.model.ParametricEqBandList
 import me.timschneeberger.rootlessjamesdsp.preference.FileLibraryPreference
@@ -24,6 +25,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
@@ -57,7 +59,9 @@ object UnifiedPreampManager {
         val fullPath: String,
         val convMode: Int,
         val advImp: String,
-        val fingerprint: String,
+        val baseFingerprint: String,
+        val spectrumFingerprint: String,
+        val ambientBoostDb: Double,
     )
 
     private data class BgLoadRequest(
@@ -153,6 +157,26 @@ object UnifiedPreampManager {
         }
     }
 
+    private fun getActivePaeAmbientBoostDb(context: Context): Double {
+        val liveprogPrefs = PreferenceCache.getPreferences(context, Constants.PREF_LIVEPROG)
+        if (!liveprogPrefs.getBoolean(context.getString(R.string.key_liveprog_enable), false)) {
+            return 0.0
+        }
+        val liveprogFile = liveprogPrefs.getString(context.getString(R.string.key_liveprog_file), "").orEmpty()
+        if (liveprogFile.isBlank()) return 0.0
+        val file = File(FileLibraryPreference.createFullPathCompat(context, liveprogFile))
+        if (!file.isFile) return 0.0
+        return runCatching {
+            val trimDb = EelParser.extractPaeAmbientTrimDb(file.readText())
+            if (trimDb > 0.0) trimDb else 0.0
+        }.getOrDefault(0.0)
+    }
+
+    private fun withAmbientSuffix(baseFingerprint: String, ambientBoostDb: Double): String {
+        val tenths = (ambientBoostDb * 10.0).roundToInt()
+        return if (tenths > 0) "$baseFingerprint|amb=$tenths" else baseFingerprint
+    }
+
     private fun resolveConvolverConfig(context: Context, sampleRateInt: Int): ResolvedConvolverConfig? {
         val convPrefs = PreferenceCache.getPreferences(context, Constants.PREF_CONVOLVER)
         val convolverFile = convPrefs.getString(context.getString(R.string.key_convolver_file), "").orEmpty()
@@ -170,8 +194,10 @@ object UnifiedPreampManager {
         }
         val file = File(fullPath)
         if (fullPath.isBlank() || !file.isFile) return null
-        val fingerprint = buildConvolverFingerprint(file, convMode, advImp, sampleRateInt)
-        return ResolvedConvolverConfig(fullPath, convMode, advImp, fingerprint)
+        val baseFingerprint = buildConvolverFingerprint(file, convMode, advImp, sampleRateInt)
+        val ambientBoostDb = getActivePaeAmbientBoostDb(context)
+        val spectrumFingerprint = withAmbientSuffix(baseFingerprint, ambientBoostDb)
+        return ResolvedConvolverConfig(fullPath, convMode, advImp, baseFingerprint, spectrumFingerprint, ambientBoostDb)
     }
 
     fun buildConvolverFingerprint(
@@ -318,17 +344,17 @@ object UnifiedPreampManager {
         val srInt = resolveEffectiveSampleRate(context, sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
         val config = resolveConvolverConfig(context, srInt) ?: return IrLoudnessState.NoFile
         val memLoudness = cachedIrLoudnessDb
-        if (cachedIrFingerprint == config.fingerprint && memLoudness != null) {
+        if (cachedIrFingerprint == config.spectrumFingerprint && memLoudness != null) {
             return IrLoudnessState.Ready(memLoudness)
         }
-        val saved = getSavedLoudnessForFingerprint(context, config.fingerprint)
+        val saved = getSavedLoudnessForFingerprint(context, config.baseFingerprint)
         if (saved != null) {
             return IrLoudnessState.Ready(saved)
         }
-        if (inFlightFingerprint.get() == config.fingerprint) {
+        if (inFlightFingerprint.get() == config.spectrumFingerprint) {
             return IrLoudnessState.Analyzing
         }
-        if (failedIrFingerprint == config.fingerprint) {
+        if (failedIrFingerprint == config.baseFingerprint) {
             return IrLoudnessState.Failed
         }
         return requestConvolverAnalysis(context, srInt, force = false)
@@ -343,21 +369,21 @@ object UnifiedPreampManager {
         val config = resolveConvolverConfig(context, srInt) ?: return IrLoudnessState.NoFile
         if (!force) {
             val memLoudness = cachedIrLoudnessDb
-            if (cachedIrFingerprint == config.fingerprint && memLoudness != null) {
+            if (cachedIrFingerprint == config.spectrumFingerprint && memLoudness != null) {
                 return IrLoudnessState.Ready(memLoudness)
             }
-            val saved = getSavedLoudnessForFingerprint(context, config.fingerprint)
+            val saved = getSavedLoudnessForFingerprint(context, config.baseFingerprint)
             if (saved != null) {
                 return IrLoudnessState.Ready(saved)
             }
         } else {
-            if (failedIrFingerprint == config.fingerprint) {
+            if (failedIrFingerprint == config.baseFingerprint) {
                 failedIrFingerprint = null
             }
-            if (cachedIrFingerprint == config.fingerprint) {
+            if (cachedIrFingerprint == config.spectrumFingerprint) {
                 cachedIrLoudnessDb = null
             }
-            runCatching { loudnessCachePrefs(context).edit().remove(config.fingerprint).apply() }
+            runCatching { loudnessCachePrefs(context).edit().remove(config.baseFingerprint).apply() }
         }
         scheduleBackgroundIrLoad(context.applicationContext, config, srInt, force = force)
         return IrLoudnessState.Analyzing
@@ -370,7 +396,7 @@ object UnifiedPreampManager {
         force: Boolean = false,
     ) {
         desiredBgRequest = BgLoadRequest(config, sampleRateInt, force)
-        if (!inFlightFingerprint.compareAndSet(null, config.fingerprint)) {
+        if (!inFlightFingerprint.compareAndSet(null, config.spectrumFingerprint)) {
             return
         }
         bgComputeScope.launch {
@@ -388,19 +414,19 @@ object UnifiedPreampManager {
                 val convolverEnabled = convPrefs.getBoolean(appContext.getString(R.string.key_convolver_enable), false)
                 if (imp != null && info[1] > 0 && (info[0] == 1 || info[0] == 2 || info[0] == 4 || info[0] == 8)) {
                     failedIrFingerprint = null
-                    updateIrSpectrum(appContext, imp, info[0], info[1], sampleRateInt, config.fingerprint)
+                    updateIrSpectrum(appContext, imp, info[0], info[1], sampleRateInt, config.baseFingerprint)
                     if (convolverEnabled) {
                         recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
                     }
                 } else {
-                    failedIrFingerprint = config.fingerprint
+                    failedIrFingerprint = config.baseFingerprint
                     appContext.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
                     if (convolverEnabled) {
                         recalculateFromPrefs(appContext, sampleRateInt.toDouble(), broadcast = true)
                     }
                 }
             } catch (ex: Exception) {
-                failedIrFingerprint = config.fingerprint
+                failedIrFingerprint = config.baseFingerprint
                 Timber.w(ex, "Background IR spectrum load failed")
                 appContext.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
                 val convPrefs = PreferenceCache.getPreferences(appContext, Constants.PREF_CONVOLVER)
@@ -410,7 +436,7 @@ object UnifiedPreampManager {
             } finally {
                 val next = desiredBgRequest
                 inFlightFingerprint.set(null)
-                if (next != null && (next.config.fingerprint != config.fingerprint || (next.force && !force))) {
+                if (next != null && (next.config.spectrumFingerprint != config.spectrumFingerprint || (next.force && !force))) {
                     scheduleBackgroundIrLoad(appContext, next.config, next.sampleRateInt, force = next.force)
                 }
             }
@@ -420,10 +446,10 @@ object UnifiedPreampManager {
     fun getCachedIrChannels(context: Context, sampleRate: Int = 0): Int {
         val srInt = resolveEffectiveSampleRate(context, sampleRate.toDouble()).roundToInt().coerceAtLeast(1)
         val config = resolveConvolverConfig(context, srInt) ?: return 0
-        if (cachedIrFingerprint == config.fingerprint && cachedIrChannels > 0) {
+        if (cachedIrFingerprint == config.spectrumFingerprint && cachedIrChannels > 0) {
             return cachedIrChannels
         }
-        return getSavedChannelsForFingerprint(context, config.fingerprint) ?: 0
+        return getSavedChannelsForFingerprint(context, config.baseFingerprint) ?: 0
     }
 
     fun updateIrSpectrum(
@@ -438,6 +464,8 @@ object UnifiedPreampManager {
             clearIrSpectrum(context)
             return
         }
+        val ambientBoostDb = if (irChannels == 8) getActivePaeAmbientBoostDb(context) else 0.0
+        val ambientGainLinear = if (ambientBoostDb > 0.0) 10.0.pow(ambientBoostDb / 20.0) else 1.0
         val grid = PreampHeadroomCalculator.buildFrequencyGrid(sampleRate.toDouble())
         val analysis = PreampHeadroomCalculator.computeIrAnalysis(
             ir = ir,
@@ -445,20 +473,26 @@ object UnifiedPreampManager {
             irFrames = irFrames,
             sampleRate = sampleRate,
             gridFreqs = grid,
+            ambientGainLinear = ambientGainLinear,
         )
         val spectrum = analysis.spectrumLeftDb to analysis.spectrumRightDb
         val loudnessFloat = analysis.loudnessDb.toFloat()
-        val effectiveFingerprint = fingerprint ?: resolveConvolverConfig(context, sampleRate)?.fingerprint.orEmpty()
+        val baseFingerprint = fingerprint ?: resolveConvolverConfig(context, sampleRate)?.baseFingerprint.orEmpty()
+        val effectiveSpectrumFingerprint = if (baseFingerprint.isNotEmpty()) {
+            withAmbientSuffix(baseFingerprint, ambientBoostDb)
+        } else {
+            ""
+        }
         cachedIrSpectrum = spectrum
         cachedIrLoudnessDb = if (loudnessFloat.isFinite()) loudnessFloat else 0f
         cachedIrChannels = irChannels
         cachedIrSampleRate = sampleRate
-        cachedIrFingerprint = effectiveFingerprint
+        cachedIrFingerprint = effectiveSpectrumFingerprint
         failedIrFingerprint = null
-        if (effectiveFingerprint.isNotEmpty()) {
-            writeDiskCache(context, spectrum, analysis.loudnessDb, sampleRate, effectiveFingerprint)
-            saveLoudnessForFingerprint(context, effectiveFingerprint, loudnessFloat)
-            saveChannelsForFingerprint(context, effectiveFingerprint, irChannels)
+        if (baseFingerprint.isNotEmpty()) {
+            writeDiskCache(context, spectrum, analysis.loudnessDb, sampleRate, effectiveSpectrumFingerprint)
+            saveLoudnessForFingerprint(context, baseFingerprint, loudnessFloat)
+            saveChannelsForFingerprint(context, baseFingerprint, irChannels)
         }
         context.sendLocalBroadcast(Intent(Constants.ACTION_CONVOLVER_ANALYSIS_UPDATED))
     }
@@ -493,19 +527,26 @@ object UnifiedPreampManager {
     ): Pair<Pair<DoubleArray, DoubleArray>?, Boolean> {
         if (!convolverEnabled) return null to false
         val config = resolveConvolverConfig(context, srInt) ?: return null to false
+        val expectedFp = if (cachedIrChannels in 1..4 && cachedIrFingerprint == config.baseFingerprint) {
+            config.baseFingerprint
+        } else {
+            config.spectrumFingerprint
+        }
         val mem = cachedIrSpectrum
         if (mem != null &&
             cachedIrSampleRate == srInt &&
-            cachedIrFingerprint == config.fingerprint &&
+            cachedIrFingerprint == expectedFp &&
             mem.first.size == PreampHeadroomCalculator.DEFAULT_NUM_POINTS
         ) {
             return mem to false
         }
-        val fromDisk = loadDiskCacheIfMatching(context, config.fingerprint, srInt)
+        val savedChannels = getSavedChannelsForFingerprint(context, config.baseFingerprint) ?: 0
+        val diskFp = if (savedChannels in 1..4) config.baseFingerprint else config.spectrumFingerprint
+        val fromDisk = loadDiskCacheIfMatching(context, diskFp, srInt)
         if (fromDisk != null) {
             return fromDisk to false
         }
-        return if (failedIrFingerprint != config.fingerprint) {
+        return if (failedIrFingerprint != config.baseFingerprint) {
             scheduleBackgroundIrLoad(context.applicationContext, config, srInt)
             null to true
         } else {

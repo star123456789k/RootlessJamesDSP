@@ -2,20 +2,26 @@ package me.timschneeberger.rootlessjamesdsp.audio
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 
 /**
- * Off-heap direct-memory SPSC audio ring buffer decoupling capture I/O from
- * DSP processing and AudioTrack playback.
+ * Lock-free off-heap direct-memory SPSC audio ring buffer decoupling capture I/O
+ * from DSP processing and AudioTrack playback.
  *
- * - Producer ([write]) never blocks waiting for the consumer: if full, oldest
- *   whole frames are dropped cleanly so Android's r_submix AudioRecord FIFO
- *   never stalls or overruns on backpressure.
- * - Consumer ([readBlocking]) waits until [cushionFrames] have accumulated on
- *   startup/resume (priming cushion) before draining steady blocks, absorbing
- *   app-switch CPU/GC bursts and Bluetooth A2DP jitter.
- * - Uses two pre-allocated [ByteBuffer.duplicate] views so hot-path reads and
- *   writes perform zero Java heap allocations.
+ * - Producer ([write]) is wait-free and never blocks on a mutex: on normal writes
+ *   it writes disjoint memory and publishes [writeTotalBytes] with release semantics;
+ *   if full, oldest whole frames are dropped atomically via a seqlock-guarded
+ *   [readTotalBytes] advance so Android's r_submix AudioRecord FIFO never stalls.
+ * - Consumer ([readBlocking]) copies without holding any lock and validates against
+ *   overflow/clear via [overwriteSeq] + CAS on [readTotalBytes], guaranteeing zero
+ *   torn frames even under extreme overflow. Parks with [LockSupport.parkNanos] only
+ *   when insufficient data is available (including startup/resume [cushionFrames]).
+ * - Uses two pre-allocated [ByteBuffer.duplicate] views so hot-path reads and writes
+ *   perform zero Java heap allocations.
  */
 class DirectAudioRingBuffer(
     val capacityFrames: Int,
@@ -37,34 +43,24 @@ class DirectAudioRingBuffer(
     private val readerView: ByteBuffer =
         backingBuffer.duplicate().order(ByteOrder.nativeOrder())
 
-    private val lock = ReentrantLock()
-    private val notEmpty = lock.newCondition()
+    private val writeTotalBytes = AtomicLong(0L)
+    private val readTotalBytes = AtomicLong(0L)
+    private val overwriteSeq = AtomicLong(0L)
+    private val droppedFrames = AtomicLong(0L)
 
-    private var readPos = 0
-    private var writePos = 0
-    private var availableBytes = 0
-    private var priming = cushionBytes > 0
-    private var closed = false
-    private var waitingThresholdBytes = 0
-    private var droppedFrames = 0L
+    private val priming = AtomicBoolean(cushionBytes > 0)
+    private val closed = AtomicBoolean(false)
+
+    private val consumerThread = AtomicReference<Thread?>(null)
+    private val waitingThresholdBytes = AtomicInteger(0)
 
     fun availableFrames(): Int {
-        lock.lock()
-        try {
-            return availableBytes / frameBytes
-        } finally {
-            lock.unlock()
-        }
+        val avail = (writeTotalBytes.get() - readTotalBytes.get())
+            .coerceIn(0L, capacityBytes.toLong())
+        return (avail / frameBytes).toInt()
     }
 
-    fun droppedFrameCount(): Long {
-        lock.lock()
-        try {
-            return droppedFrames
-        } finally {
-            lock.unlock()
-        }
-    }
+    fun droppedFrameCount(): Long = droppedFrames.get()
 
     /**
      * Copies up to [byteCount] bytes (truncated to whole frames) from `src[0..byteCount)`
@@ -73,6 +69,7 @@ class DirectAudioRingBuffer(
     fun write(src: ByteBuffer, byteCount: Int): Int {
         val aligned = (byteCount.coerceAtMost(src.capacity()) / frameBytes) * frameBytes
         if (aligned <= 0) return 0
+        if (closed.get()) return -1
 
         val srcStart: Int
         val copyBytes: Int
@@ -87,49 +84,57 @@ class DirectAudioRingBuffer(
             skippedFrames = 0L
         }
 
-        lock.lock()
-        try {
-            if (closed) return -1
-            if (skippedFrames > 0L) {
-                droppedFrames += skippedFrames
-            }
-            if (availableBytes + copyBytes > capacityBytes) {
-                val overflow = availableBytes + copyBytes - capacityBytes
-                var nextReadPos = readPos + overflow
-                if (nextReadPos >= capacityBytes) nextReadPos -= capacityBytes
-                readPos = nextReadPos
-                availableBytes -= overflow
-                droppedFrames += (overflow / frameBytes).toLong()
-            }
-
-            val firstPart = minOf(copyBytes, capacityBytes - writePos)
-            src.limit(srcStart + firstPart)
-            src.position(srcStart)
-            writerView.limit(writePos + firstPart)
-            writerView.position(writePos)
-            writerView.put(src)
-
-            if (firstPart < copyBytes) {
-                val secondPart = copyBytes - firstPart
-                src.limit(srcStart + copyBytes)
-                src.position(srcStart + firstPart)
-                writerView.limit(secondPart)
-                writerView.position(0)
-                writerView.put(src)
-            }
-
-            var nextWritePos = writePos + copyBytes
-            if (nextWritePos >= capacityBytes) nextWritePos -= capacityBytes
-            writePos = nextWritePos
-            availableBytes += copyBytes
-
-            if (waitingThresholdBytes > 0 && availableBytes >= waitingThresholdBytes) {
-                notEmpty.signal()
-            }
-            return copyBytes
-        } finally {
-            lock.unlock()
+        if (skippedFrames > 0L) {
+            droppedFrames.addAndGet(skippedFrames)
         }
+
+        val w = writeTotalBytes.get()
+        val neededRead = (w + copyBytes) - capacityBytes
+        val overflow = neededRead > readTotalBytes.get()
+        if (overflow) {
+            // Odd sequence signals consumer that an overflow overwrite is in progress.
+            overwriteSeq.incrementAndGet()
+            while (true) {
+                val curRead = readTotalBytes.get()
+                if (curRead >= neededRead) break
+                if (readTotalBytes.compareAndSet(curRead, neededRead)) {
+                    droppedFrames.addAndGet((neededRead - curRead) / frameBytes)
+                    break
+                }
+            }
+        }
+
+        val writePos = (w % capacityBytes).toInt()
+        val firstPart = minOf(copyBytes, capacityBytes - writePos)
+        src.limit(srcStart + firstPart)
+        src.position(srcStart)
+        writerView.limit(writePos + firstPart)
+        writerView.position(writePos)
+        writerView.put(src)
+
+        if (firstPart < copyBytes) {
+            val secondPart = copyBytes - firstPart
+            src.limit(srcStart + copyBytes)
+            src.position(srcStart + firstPart)
+            writerView.limit(secondPart)
+            writerView.position(0)
+            writerView.put(src)
+        }
+
+        val newW = w + copyBytes
+        writeTotalBytes.set(newW)
+        if (overflow) {
+            // Even sequence completes the overflow section.
+            overwriteSeq.incrementAndGet()
+        }
+
+        // Order matches consumer: consumer publishes consumerThread then waitingThresholdBytes;
+        // producer publishes writeTotalBytes then reads waitingThresholdBytes then consumerThread.
+        val threshold = waitingThresholdBytes.get()
+        if (threshold > 0 && newW - readTotalBytes.get() >= threshold) {
+            consumerThread.get()?.let { LockSupport.unpark(it) }
+        }
+        return copyBytes
     }
 
     /**
@@ -146,30 +151,53 @@ class DirectAudioRingBuffer(
             return 0
         }
 
-        lock.lock()
-        try {
-            val targetBytes = if (priming) maxOf(alignedReq, cushionBytes) else alignedReq
-            var remainingNs = timeoutMs.coerceAtLeast(1L) * 1_000_000L
-            waitingThresholdBytes = targetBytes
-            try {
-                while (!closed && availableBytes < targetBytes) {
-                    if (remainingNs <= 0L) {
-                        return 0
+        val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(1L) * 1_000_000L
+        val currentThread = Thread.currentThread()
+
+        while (true) {
+            if (closed.get()) return -1
+
+            val targetBytes = if (priming.get()) maxOf(alignedReq, cushionBytes) else alignedReq
+            val avail = writeTotalBytes.get() - readTotalBytes.get()
+            if (avail < targetBytes) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) return 0
+
+                consumerThread.set(currentThread)
+                waitingThresholdBytes.set(targetBytes)
+                try {
+                    if (closed.get()) return -1
+                    val recheckTarget = if (priming.get()) maxOf(alignedReq, cushionBytes) else alignedReq
+                    if (recheckTarget != targetBytes) {
+                        waitingThresholdBytes.set(recheckTarget)
                     }
-                    remainingNs = try {
-                        notEmpty.awaitNanos(remainingNs)
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        return -1
+                    if (writeTotalBytes.get() - readTotalBytes.get() < recheckTarget) {
+                        val parkNs = deadlineNs - System.nanoTime()
+                        if (parkNs <= 0L) return 0
+                        LockSupport.parkNanos(parkNs)
+                        if (currentThread.isInterrupted) return -1
                     }
+                } finally {
+                    waitingThresholdBytes.set(0)
+                    consumerThread.set(null)
                 }
-            } finally {
-                waitingThresholdBytes = 0
+                continue
             }
 
-            if (closed) return -1
-            priming = false
+            val seq1 = overwriteSeq.get()
+            if ((seq1 and 1L) != 0L) {
+                Thread.yield()
+                continue
+            }
 
+            val r = readTotalBytes.get()
+            val w = writeTotalBytes.get()
+            val currentTarget = if (priming.get()) maxOf(alignedReq, cushionBytes) else alignedReq
+            if (w - r < currentTarget) {
+                continue
+            }
+
+            val readPos = (r % capacityBytes).toInt()
             val firstPart = minOf(alignedReq, capacityBytes - readPos)
             dst.limit(alignedReq)
             dst.position(0)
@@ -184,37 +212,34 @@ class DirectAudioRingBuffer(
                 dst.put(readerView)
             }
 
-            var nextReadPos = readPos + alignedReq
-            if (nextReadPos >= capacityBytes) nextReadPos -= capacityBytes
-            readPos = nextReadPos
-            availableBytes -= alignedReq
+            // Skip CAS if producer overflowed/cleared during our copy; otherwise the full-barrier
+            // CAS proves readTotalBytes stayed at `r` across the entire copy window, guaranteeing
+            // disjoint memory and zero torn frames.
+            if (overwriteSeq.get() != seq1 || !readTotalBytes.compareAndSet(r, r + alignedReq)) {
+                continue
+            }
+
+            priming.set(false)
             dst.position(0)
             dst.limit(alignedReq)
             return alignedReq
-        } finally {
-            lock.unlock()
         }
     }
 
     fun clear() {
-        lock.lock()
-        try {
-            readPos = 0
-            writePos = 0
-            availableBytes = 0
-            priming = cushionBytes > 0
-        } finally {
-            lock.unlock()
+        overwriteSeq.incrementAndGet()
+        priming.set(cushionBytes > 0)
+        val w = writeTotalBytes.get()
+        while (true) {
+            val curRead = readTotalBytes.get()
+            if (curRead >= w) break
+            if (readTotalBytes.compareAndSet(curRead, w)) break
         }
+        overwriteSeq.incrementAndGet()
     }
 
     fun close() {
-        lock.lock()
-        try {
-            closed = true
-            notEmpty.signalAll()
-        } finally {
-            lock.unlock()
-        }
+        closed.set(true)
+        consumerThread.get()?.let { LockSupport.unpark(it) }
     }
 }

@@ -226,7 +226,7 @@
         <item>2</item>
     </string-array>
 
-    <string-array name="voice_isolation_models">
+    <string-array name="voice_isolation_models" translatable="false">
         <item>@string/voice_isolation_model_gtcrn</item>
         <item>@string/voice_isolation_model_deepfilternet3</item>
         <item>@string/voice_isolation_model_dpdfnet2</item>
@@ -331,7 +331,7 @@
         <item>@string/eq_preset_vocal</item>
     </string-array>
 
-    <string-array name="equalizer_preset_values">
+    <string-array name="equalizer_preset_values" translatable="false">
         <item>5.00;4.50;4.00;3.50;1.50;1.00;1.50;1.50;2.00;3.00;3.50;4.00;3.70;3.00;3.00</item>
         <item>10.00;8.80;8.50;6.50;2.50;1.50;0;0;0;0;0;0;0;0;0</item>
         <item>-5.5;-5.0;-4.5;-4.2;-3.5;-3.0;-1.9;0;0;0;0;0;0;0;0</item>
@@ -352,7 +352,7 @@
         <item>-1.5;-2.0;-3.0;-3.0;-0.5;1.5;3.5;3.5;3.5;3.0;2.0;1.5;0.0;0.0;-1.5</item>
     </string-array>
 
-    <string-array name="editor_eel_keywords">
+    <string-array name="editor_eel_keywords" translatable="false">
         <item>function</item>
         <item>local</item>
         <item>static</item>
@@ -380,7 +380,7 @@
         <item>xor</item>
     </string-array>
 
-    <string-array name="editor_eel_functions">
+    <string-array name="editor_eel_functions" translatable="false">
         <item>sin</item>
         <item>cos</item>
         <item>tan</item>
@@ -533,7 +533,7 @@
         <item>lerpAt</item>
     </string-array>
 
-    <string-array name="editor_eel_constants">
+    <string-array name="editor_eel_constants" translatable="false">
         <item>$pi</item>
         <item>$e</item>
         <item>$phi</item>
@@ -541,30 +541,32 @@
         <item>$dbl_max</item>
     </string-array>
 
-    <string-array name="editor_predef_vars">
+    <string-array name="editor_predef_vars" translatable="false">
         <item>srate</item>
         <item>spl0</item>
         <item>spl1</item>
+        <item>spl2</item>
+        <item>spl3</item>
     </string-array>
 
     <!-- SquigLink instances -->
-    <string-array name="squiglink_instances">
+    <string-array name="squiglink_instances" translatable="false">
         <item>Super* Review</item>
         <item>Hawaii Bad Boy</item>
         <item>Custom</item>
     </string-array>
-    <string-array name="squiglink_instance_values">
+    <string-array name="squiglink_instance_values" translatable="false">
         <item>0</item>
         <item>1</item>
         <item>2</item>
     </string-array>
-    <string-array name="squiglink_targets">
+    <string-array name="squiglink_targets" translatable="false">
         <item>Super 22 Target</item>
         <item>Harman IE 2019</item>
         <item>IEF Comp</item>
         <item>Flat</item>
     </string-array>
-    <string-array name="squiglink_target_values">
+    <string-array name="squiglink_target_values" translatable="false">
         <item>0</item>
         <item>1</item>
         <item>2</item>
@@ -572,7 +574,7 @@
     </string-array>
 
     <!-- NOS R2R Simulator target sample rates -->
-    <string-array name="nosr2r_rate_entries">
+    <string-array name="nosr2r_rate_entries" translatable="false">
         <item>@string/nosr2r_rate_44100</item>
         <item>@string/nosr2r_rate_88200</item>
         <item>@string/nosr2r_rate_176400</item>
@@ -581,7 +583,7 @@
         <item>@string/nosr2r_rate_384000</item>
         <item>@string/nosr2r_rate_768000</item>
     </string-array>
-    <string-array name="nosr2r_rate_values">
+    <string-array name="nosr2r_rate_values" translatable="false">
         <item>44100</item>
         <item>88200</item>
         <item>176400</item>
@@ -590,26 +592,26 @@
         <item>384000</item>
         <item>768000</item>
     </string-array>
-    <string-array name="nosr2r_tolerance_entries">
+    <string-array name="nosr2r_tolerance_entries" translatable="false">
         <item>@string/nosr2r_tolerance_perfect</item>
         <item>@string/nosr2r_tolerance_0005</item>
         <item>@string/nosr2r_tolerance_005</item>
         <item>@string/nosr2r_tolerance_01</item>
         <item>@string/nosr2r_tolerance_1</item>
     </string-array>
-    <string-array name="nosr2r_tolerance_values">
+    <string-array name="nosr2r_tolerance_values" translatable="false">
         <item>0</item>
         <item>1</item>
         <item>2</item>
         <item>3</item>
         <item>4</item>
     </string-array>
-    <string-array name="nosr2r_harmony_entries">
+    <string-array name="nosr2r_harmony_entries" translatable="false">
         <item>@string/nosr2r_harmony_random</item>
         <item>@string/nosr2r_harmony_even</item>
         <item>@string/nosr2r_harmony_odd</item>
     </string-array>
-    <string-array name="nosr2r_harmony_values">
+    <string-array name="nosr2r_harmony_values" translatable="false">
         <item>0</item>
         <item>1</item>
         <item>2</item>

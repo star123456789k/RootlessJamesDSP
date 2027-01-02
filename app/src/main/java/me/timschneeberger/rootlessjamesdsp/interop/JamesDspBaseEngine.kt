@@ -326,7 +326,10 @@ abstract class JamesDspBaseEngine(val context: Context, val callbacks: JamesDspW
                 targets.add(Constants.PREF_OUTPUT)
             }
             val needsHeadroomRecalc = targets.any {
-                it == Constants.PREF_CONVOLVER || it == Constants.PREF_PEQ || it == Constants.PREF_SQUIG
+                it == Constants.PREF_CONVOLVER ||
+                    it == Constants.PREF_PEQ ||
+                    it == Constants.PREF_SQUIG ||
+                    it == Constants.PREF_LIVEPROG
             }
             var headroomRecalculated = false
             var mergedPeqResult: Boolean? = null

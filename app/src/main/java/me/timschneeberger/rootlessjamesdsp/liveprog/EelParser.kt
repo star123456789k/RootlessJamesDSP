@@ -213,9 +213,47 @@ class EelParser {
     fun usesAuxBus(): Boolean = hasAuxBusSymbols(contents)
 
     companion object {
+        private val BLOCK_COMMENT_REGEX = Regex("""/\*[\s\S]*?\*/""")
+        private val LINE_COMMENT_REGEX = Regex("""//[^\n]*""")
         private val AUX_BUS_REGEX = Regex("""\bspl[23]\b""")
+        private val SLIDER2_AMBIENT_HEADER_REGEX = Regex(
+            """(?im)^\s*slider2\s*:\s*([+-]?\d+(?:\.\d+)?)[^\n]*ambient""",
+        )
+        private val SLIDER2_INIT_ASSIGN_REGEX = Regex(
+            """(?m)\bslider2\s*=\s*([+-]?\d+(?:\.\d+)?)\s*;""",
+        )
 
-        fun hasAuxBusSymbols(script: String?): Boolean =
-            script != null && AUX_BUS_REGEX.containsMatchIn(script)
+        private fun stripComments(script: String): String =
+            LINE_COMMENT_REGEX.replace(BLOCK_COMMENT_REGEX.replace(script, " "), "")
+
+        fun hasAuxBusSymbols(script: String?): Boolean {
+            if (script.isNullOrBlank()) return false
+            return AUX_BUS_REGEX.containsMatchIn(stripComments(script))
+        }
+
+        /**
+         * Returns the configured Ambient Trim (dB) from a 4-bus PAE script's `slider2`
+         * (e.g. `pae_dual_bus_starter.eel`), or 0.0 for non-PAE scripts.
+         */
+        fun extractPaeAmbientTrimDb(script: String?): Double {
+            if (script.isNullOrBlank() || !hasAuxBusSymbols(script)) return 0.0
+            val headerMatch = SLIDER2_AMBIENT_HEADER_REGEX.find(script) ?: return 0.0
+            val headerDefault = headerMatch.groupValues[1].toDoubleOrNull() ?: 0.0
+            val initIdx = script.indexOf("@init")
+            val searchRegion = if (initIdx >= 0) {
+                val sampleIdx = script.indexOf("@sample", startIndex = initIdx)
+                val endIdx = if (sampleIdx > initIdx) sampleIdx else script.length
+                stripComments(script.substring(initIdx, endIdx))
+            } else {
+                ""
+            }
+            val assignVal = SLIDER2_INIT_ASSIGN_REGEX.findAll(searchRegion)
+                .lastOrNull()
+                ?.groupValues
+                ?.get(1)
+                ?.toDoubleOrNull()
+            val raw = assignVal ?: headerDefault
+            return if (raw.isFinite()) raw.coerceIn(-24.0, 24.0) else 0.0
+        }
     }
 }

@@ -237,7 +237,7 @@
     <string name="loudness_calibrate">Auto-calibrate with microphone</string>
     <string name="loudness_calibrate_summary">Play pink noise and measure SPL via microphone to set reference level</string>
     <string name="loudness_calibrate_running">Calibrating… %1$d%%</string>
-    <string name="loudness_calibrate_success">Calibration complete: SPL %.1f dBFS, ref level %.1f dB, offset %.1f dB</string>
+    <string name="loudness_calibrate_success">Calibration complete: SPL %1$.1f dBFS, ref level %2$.1f dB, offset %3$.1f dB</string>
     <string name="loudness_calibrate_failed">Calibration failed: %1$s</string>
     <string name="loudness_calibrate_warning">Ensure the microphone is positioned at your listening position. Pink noise will play for 5 seconds.</string>
     <string name="loudness_calibrate_mode">Calibration mode</string>
@@ -401,7 +401,7 @@
     <string name="liveprog_file">Liveprog script</string>
     <string name="liveprog_before_convolver">Run before Convolver</string>
     <string name="liveprog_before_convolver_summary">Process Liveprog (e.g. DRX10K) prior to Convolver to preserve binaural spatial cues (always enabled for 8ch Dual-Bus IR)</string>
-    <string name="liveprog_pae_warning_no_8ch_ir">Warning: 4-bus PAE script (spl2/spl3) is active, but an 8ch Dual-Bus IR is not active. The ambient bus is being discarded.</string>
+    <string name="liveprog_pae_warning_no_8ch_ir">Notice: 4-bus PAE script (spl2/spl3) is active without an 8ch Dual-Bus IR; the ambient bus is automatically summed back into stereo.</string>
     <string name="liveprog_pae_active_8ch">8ch Dual-Bus PAE pipeline active (LiveProg → 8ch Convolver automatic)</string>
     <string name="liveprog_additional_params">Additional script parameters</string>
     <string name="liveprog_additional_params_not_supported">Selected script has no customizable parameters</string>
@@ -444,7 +444,7 @@
     <string name="subharmonic_expander_crossover">Crossover frequency</string>
     <string name="subharmonic_expander_mix">Output level</string>
     <string name="subharmonic_expander_thd">Total harmonic distortion (THD)</string>
-    <string name="expander_thd_value">THD: %.2f%% (%.1f dB) — %d active harmonics</string>
+    <string name="expander_thd_value">THD: %1$.2f%% (%2$.1f dB) — %3$d active harmonics</string>
     <string name="expander_thd_no_harmonics">No harmonics active (all gains at minimum)</string>
     <!-- NOS R2R Simulator -->
     <string name="nosr2r_enable">NOS R2R Simulator</string>
@@ -1068,10 +1068,10 @@
     <!-- 🐱 MEOW — Measurement, Equalization & Optimization Wizard -->
     <string name="measurement_title">🐱 MEOW — Measurement, Equalization &amp; Optimization Wizard</string>
     <string name="measurement_summary">Measure frequency response with a log sweep and auto-equalize your headphones</string>
-    <string name="key_measurement_enable">measurement_enable</string>
-    <string name="key_measurement_open">measurement_open</string>
-    <string name="key_squig_open">squig_open</string>
-    <string name="key_squig_target_instance">squig_target_instance</string>
+    <string name="key_measurement_enable" translatable="false">measurement_enable</string>
+    <string name="key_measurement_open" translatable="false">measurement_open</string>
+    <string name="key_squig_open" translatable="false">squig_open</string>
+    <string name="key_squig_target_instance" translatable="false">squig_target_instance</string>
     <string name="squig_enable">Squig Live</string>
     <string name="squig_enable_summary">Enable Squig Live AutoEQ plugin</string>
     <string name="squig_preview_empty">No Squig Live EQ bands configured. Open Squig Live to AutoEQ.</string>

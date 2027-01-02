@@ -307,12 +307,17 @@ finalize:
 	{
 		Convolver1DFreeStruct(&newConv);
 		free(newStorage);
-		jdsp_lock(jdsp);
-		jdsp->convolverEnabled = 0;
-		oldConv = jdsp->conv;
-		memset(&jdsp->conv, 0, sizeof(jdsp->conv));
-		jdsp_unlock(jdsp);
-		Convolver1DFreeStruct(&oldConv);
+		// Only tear down the active convolver on an explicit user load (updateOld != 0).
+		// A failed background benchmark refresh (updateOld == 0) preserves the working convolver.
+		if (updateOld)
+		{
+			jdsp_lock(jdsp);
+			jdsp->convolverEnabled = 0;
+			oldConv = jdsp->conv;
+			memset(&jdsp->conv, 0, sizeof(jdsp->conv));
+			jdsp_unlock(jdsp);
+			Convolver1DFreeStruct(&oldConv);
+		}
 		return -2;
 	}
 }

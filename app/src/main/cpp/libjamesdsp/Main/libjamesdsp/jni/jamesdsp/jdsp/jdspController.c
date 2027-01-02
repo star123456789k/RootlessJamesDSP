@@ -379,6 +379,30 @@ void jdsp_unlock(JamesDSPLib *jdsp)
 	if (jdsp->isMutexSuccess)
 		pthread_mutex_unlock(&jdsp->m_in_processing);
 }
+static inline void jdspFoldAuxBus(JamesDSPLib *jdsp, size_t n)
+{
+	if (!jdsp->eel.compileSucessfully || !jdsp->eel.active || !jdsp->eel.usesAuxBus)
+		return;
+	if (!jdsp->auxBuffer[0] || !jdsp->auxBuffer[1])
+		return;
+	float * __restrict pL = jdsp->tmpBuffer[0];
+	float * __restrict pR = jdsp->tmpBuffer[1];
+	const float * __restrict aL = jdsp->auxBuffer[0];
+	const float * __restrict aR = jdsp->auxBuffer[1];
+	size_t i = 0;
+#if JDSP_HAS_NEON
+	for (; i + 4 <= n; i += 4)
+	{
+		vst1q_f32(pL + i, vaddq_f32(vld1q_f32(pL + i), vld1q_f32(aL + i)));
+		vst1q_f32(pR + i, vaddq_f32(vld1q_f32(pR + i), vld1q_f32(aR + i)));
+	}
+#endif
+	for (; i < n; i++)
+	{
+		pL[i] += aL[i];
+		pR[i] += aR[i];
+	}
+}
 // Process
 void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 {
@@ -409,9 +433,15 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 	// Arbitrary magnitude eq
 	if (jdsp->arbitraryMagEnabled)
 		ArbitraryResponseEqualizerProcess(jdsp, n);
-	int runLiveBefore = (jdsp->liveprogBeforeConvolver || (jdsp->convolverEnabled && jdsp->conv.isDual8ch));
+	int dual8chActive = (jdsp->convolverEnabled && jdsp->conv.isDual8ch && jdsp->conv.process != NULL);
+	int runLiveBefore = (jdsp->liveprogBeforeConvolver || dual8chActive);
 	if (runLiveBefore && jdsp->liveprogEnabled)
+	{
 		LiveProgProcess(jdsp, n);
+		// Fold spl2/spl3 back into stereo whenever an 8ch Dual-Bus convolver will not consume auxBuffer.
+		if (!dual8chActive)
+			jdspFoldAuxBus(jdsp, n);
+	}
 	// Convolver
 	if (jdsp->convolverEnabled)
 		if (jdsp->conv.process)
@@ -421,7 +451,10 @@ void JamesDSPProcess(JamesDSPLib *jdsp, size_t n)
 		DDCProcess(jdsp, n);
 	// Live programmable (legacy post-convolver order when toggle is off and not Dual 8ch)
 	if (!runLiveBefore && jdsp->liveprogEnabled)
+	{
 		LiveProgProcess(jdsp, n);
+		jdspFoldAuxBus(jdsp, n);
+	}
 	// BS2B
 	if (jdsp->crossfeedEnabled)
 		CrossfeedProcess(jdsp, n);
